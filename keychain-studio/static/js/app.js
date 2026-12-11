@@ -1262,10 +1262,10 @@ class AppController {
         img.src = base64;
         item.appendChild(img);
         
-        // Add cutout to canvas on click
+        // Add cutout to canvas on click (always read latest cutout from library)
         item.onclick = (e) => {
             if (e.target.classList.contains('gallery-item-scissors')) return;
-            this.addImageLayer(base64);
+            this.addImageLayer(this.cutouts[idx]);
         };
         
         // Auto Cutout action button on card
@@ -1275,7 +1275,7 @@ class AppController {
         scissors.title = 'Auto Cutout Subject';
         scissors.onclick = (e) => {
             e.stopPropagation();
-            this.performAutoCutoutFromLib(base64, idx);
+            this.performAutoCutoutFromLib(this.cutouts[idx], idx);
         };
         item.appendChild(scissors);
         
@@ -1909,7 +1909,9 @@ class AppController {
             newImgObj.onload = () => {
                 layer.imgObj = newImgObj;
                 this.drawCanvas();
+                this.renderLayersList();
                 this.pushHistory();
+                this.showToast(data.method === 'rembg' ? '✂️ AI Cutout complete!' : '✂️ Cutout applied (fallback mode).');
             };
             newImgObj.src = data.image;
         })

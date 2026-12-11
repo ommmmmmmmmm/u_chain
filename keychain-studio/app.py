@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from flask import Flask, render_template, request, jsonify, session, Response, abort
 from werkzeug.security import generate_password_hash, check_password_hash
-from PIL import Image
+from PIL import Image, ImageOps
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, 'data')
@@ -160,35 +160,59 @@ def login_required(fn):
     return wrapper
 
 
-# Lazy loaded background removal function
+# Lazy loaded background removal function and cached ONNX session
 REMBG_AVAILABLE = None
+REMBG_SESSION = None
 
 
 def get_rembg():
-    global REMBG_AVAILABLE
+    global REMBG_AVAILABLE, REMBG_SESSION
     if REMBG_AVAILABLE is None:
         try:
-            from rembg import remove
+            from rembg import remove, new_session
+            REMBG_SESSION = new_session("u2net")
             REMBG_AVAILABLE = remove
-            print("rembg successfully loaded.")
+            print("rembg + u2net session successfully loaded.")
         except Exception as e:
-            print(f"Failed to load rembg: {e}. Falling back to color-key cutout.")
+            print(f"Failed to load rembg: {e}. Falling back to border flood-fill cutout.")
             REMBG_AVAILABLE = False
+            REMBG_SESSION = None
     return REMBG_AVAILABLE
 
 
 def fallback_remove_background(img):
+    from collections import deque
     img = img.convert("RGBA")
-    datas = img.getdata()
-    corner = datas[0]
-    new_data = []
-    for item in datas:
-        dist = sum((a - b) ** 2 for a, b in zip(item[:3], corner[:3])) ** 0.5
-        if dist < 45:
-            new_data.append((0, 0, 0, 0))
-        else:
-            new_data.append(item)
-    img.putdata(new_data)
+    w, h = img.size
+    pixels = img.load()
+    visited = [[False] * w for _ in range(h)]
+    queue = deque()
+
+    # Seed from border pixels
+    for x in range(w):
+        queue.append((x, 0))
+        queue.append((x, h - 1))
+        visited[0][x] = True
+        visited[h - 1][x] = True
+    for y in range(1, h - 1):
+        queue.append((0, y))
+        queue.append((w - 1, y))
+        visited[y][0] = True
+        visited[y][w - 1] = True
+
+    ref = pixels[0, 0]
+    threshold_sq = 50 * 50
+
+    while queue:
+        cx, cy = queue.popleft()
+        r, g, b, a = pixels[cx, cy]
+        dist_sq = (r - ref[0]) ** 2 + (g - ref[1]) ** 2 + (b - ref[2]) ** 2
+        if dist_sq <= threshold_sq:
+            pixels[cx, cy] = (r, g, b, 0)
+            for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                if 0 <= nx < w and 0 <= ny < h and not visited[ny][nx]:
+                    visited[ny][nx] = True
+                    queue.append((nx, ny))
     return img
 
 
@@ -473,19 +497,24 @@ def api_cutout():
 
         _, encoded = data['image'].split(',', 1)
         img_data = base64.b64decode(encoded)
-        input_image = Image.open(io.BytesIO(img_data))
+        input_image = ImageOps.exif_transpose(Image.open(io.BytesIO(img_data))).convert("RGBA")
 
         remove_fn = get_rembg()
         if remove_fn:
-            output_image = remove_fn(input_image)
+            if REMBG_SESSION is not None:
+                output_image = remove_fn(input_image, session=REMBG_SESSION)
+            else:
+                output_image = remove_fn(input_image)
+            method = "rembg"
         else:
             output_image = fallback_remove_background(input_image)
+            method = "fallback"
 
         buffered = io.BytesIO()
         output_image.save(buffered, format="PNG")
         output_str = base64.b64encode(buffered.getvalue()).decode('utf-8')
 
-        return jsonify({"image": f"data:image/png;base64,{output_str}"})
+        return jsonify({"image": f"data:image/png;base64,{output_str}", "method": method})
     except Exception as e:
         print(f"Error in api_cutout: {e}")
         return jsonify({"error": str(e)}), 500
