@@ -1,0 +1,236 @@
+/*
+ * KeyChain Studio - ESP32 + 0.96" / 1.3" I2C OLED QR Display Firmware
+ * -------------------------------------------------------------------
+ * Connects to KeyChain Studio in Chrome/Edge via USB (Web Serial @ 115200 baud),
+ * receives your published KeyChain URL & label, persists them in ESP32 NVS flash
+ * (so the QR stays saved even on battery power), and renders a scannable QR code
+ * on a 128x64 OLED display.
+ *
+ * Uses the ESP32 Arduino core's built-in QR generator (<qrcode.h>), so NO external
+ * QR library is needed!
+ *
+ * Required Arduino Libraries (Install via Arduino IDE -> Library Manager):
+ *   1. Adafruit GFX Library
+ *   2. Adafruit SSD1306   (or Adafruit SH110X if using a 1.3" SH1106 OLED)
+ *   (Wire.h, Preferences.h, and qrcode.h are built into the ESP32 Arduino core)
+ *
+ * Default I2C Wiring (ESP32 DevKit):
+ *   OLED VCC -> 3V3
+ *   OLED GND -> GND
+ *   OLED SDA -> GPIO 21
+ *   OLED SCL -> GPIO 22
+ */
+
+#include <Wire.h>
+#include <Preferences.h>
+#include <Adafruit_GFX.h>
+#include <qrcode.h> // Built-in ESP32 QR component (esp_qrcode_*)
+
+// Set to 1 if your 1.3" OLED uses an SH1106 controller instead of SSD1306
+#define USE_SH1106 0
+
+#if USE_SH1106
+  #include <Adafruit_SH110X.h>
+  #define OLED_COLOR_WHITE SH110X_WHITE
+  #define OLED_COLOR_BLACK SH110X_BLACK
+  Adafruit_SH1106G display(128, 64, &Wire, -1);
+#else
+  #include <Adafruit_SSD1306.h>
+  #define OLED_COLOR_WHITE SSD1306_WHITE
+  #define OLED_COLOR_BLACK SSD1306_BLACK
+  Adafruit_SSD1306 display(128, 64, &Wire, -1);
+#endif
+
+#define OLED_I2C_ADDR 0x3C
+#define OLED_SDA_PIN  21
+#define OLED_SCL_PIN  22
+// Lower contrast (0x30-0x60) reduces glare & prevents fast camera shutter flicker
+#define OLED_CONTRAST 0x45
+
+Preferences prefs;
+
+String currentUrl   = "http://192.168.1.100:5000";
+String currentLabel = "@keychain";
+String serialBuffer = "";
+
+void onQrGenerated(esp_qrcode_handle_t qrcode) {
+  display.clearDisplay();
+
+  int qrSize = esp_qrcode_get_size(qrcode);
+  // Scale 2x for <= 30 modules (e.g. V1-V3: 29*2 = 58px + 6px quiet zone = 64px)
+  // Scale 1x for larger URLs (V4-V10: 33..57px)
+  const int scale = (qrSize <= 30) ? 2 : 1;
+  const int qrPx  = qrSize * scale;
+  const int quiet = 3;
+  const int boxPx = qrPx + quiet * 2;
+  const int startX = max(64, 128 - boxPx);
+  const int startY = max(0, (64 - boxPx) / 2);
+
+  // White quiet-zone background so phone cameras lock onto the QR reliably
+  display.fillRect(startX, startY, boxPx, boxPx, OLED_COLOR_WHITE);
+
+  // Draw black QR modules inside the white box
+  for (int y = 0; y < qrSize; y++) {
+    for (int x = 0; x < qrSize; x++) {
+      if (esp_qrcode_get_module(qrcode, x, y)) {
+        display.fillRect(
+          startX + quiet + x * scale,
+          startY + quiet + y * scale,
+          scale,
+          scale,
+          OLED_COLOR_BLACK
+        );
+      }
+    }
+  }
+
+  // Left-side text panel (0..62 px)
+  display.setTextColor(OLED_COLOR_WHITE);
+  display.setTextWrap(false);
+
+  display.setTextSize(1);
+  display.setCursor(2, 6);
+  display.println("KEYCHAIN");
+  display.drawFastHLine(2, 16, 56, OLED_COLOR_WHITE);
+
+  // Show user label (trimmed cleanly to fit left half)
+  String shortLabel = currentLabel;
+  if (shortLabel.length() > 10) {
+    shortLabel = shortLabel.substring(0, 10);
+  }
+  display.setCursor(2, 26);
+  display.println(shortLabel);
+
+  display.setCursor(2, 50);
+  display.println("SCAN QR ->");
+
+  display.display();
+}
+
+void drawKeychainQR(const String& url) {
+  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+  cfg.display_func = onQrGenerated;
+  cfg.max_qrcode_version = 10;
+  cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+
+  esp_err_t err = esp_qrcode_generate(&cfg, url.c_str());
+  if (err != ESP_OK) {
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setTextColor(OLED_COLOR_WHITE);
+    display.setCursor(4, 24);
+    display.println("QR ERROR: URL LONG");
+    display.display();
+  }
+}
+
+void handleSerialCommand(String cmd) {
+  cmd.trim();
+  if (cmd.length() == 0) return;
+
+  if (cmd == "PING") {
+    Serial.print("PONG|");
+    Serial.println(currentUrl);
+    return;
+  }
+
+  if (cmd == "GET_URL") {
+    Serial.print("URL|");
+    Serial.println(currentUrl);
+    return;
+  }
+
+  if (cmd.startsWith("SET_QR|")) {
+    String rest = cmd.substring(7);
+    int sep = rest.indexOf('|');
+    String newUrl = (sep >= 0) ? rest.substring(0, sep) : rest;
+    String newLabel = (sep >= 0) ? rest.substring(sep + 1) : "@keychain";
+
+    newUrl.trim();
+    newLabel.trim();
+    if (newLabel.length() == 0) newLabel = "@keychain";
+    if (newLabel.length() > 24) newLabel = newLabel.substring(0, 24);
+
+    if (newUrl.length() == 0 || newUrl.length() > 220) {
+      Serial.println("ERR|URL must be 1 to 220 characters");
+      return;
+    }
+
+    currentUrl = newUrl;
+    currentLabel = newLabel;
+
+    prefs.begin("keychain", false);
+    prefs.putString("url", currentUrl);
+    prefs.putString("label", currentLabel);
+    prefs.end();
+
+    drawKeychainQR(currentUrl);
+
+    Serial.print("OK|");
+    Serial.println(currentUrl);
+    return;
+  }
+
+  Serial.print("ERR|Unknown command: ");
+  Serial.println(cmd);
+}
+
+void oledSendCommand(uint8_t cmd, uint8_t val) {
+  Wire.beginTransmission(OLED_I2C_ADDR);
+  Wire.write(0x00); // Command stream
+  Wire.write(cmd);
+  Wire.write(val);
+  Wire.endTransmission();
+}
+
+void applyAntiFlickerSettings(uint8_t contrast) {
+  // 0xD5: Maximize internal oscillator frequency (0xF) with divide ratio 1 (0x0)
+  // Speeds up OLED panel multiplexing to reduce rolling-shutter bars on phone cameras
+  oledSendCommand(0xD5, 0xF0);
+  // 0x81: Lower contrast to prevent white pixel bloom and force a longer camera exposure
+  oledSendCommand(0x81, contrast);
+}
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
+
+#if USE_SH1106
+  if (!display.begin(OLED_I2C_ADDR, true)) {
+    Serial.println("ERR|SH1106 OLED init failed");
+    while (true) { delay(1000); }
+  }
+#else
+  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR)) {
+    Serial.println("ERR|SSD1306 OLED init failed");
+    while (true) { delay(1000); }
+  }
+#endif
+
+  applyAntiFlickerSettings(OLED_CONTRAST);
+
+  prefs.begin("keychain", true);
+  currentUrl   = prefs.getString("url", currentUrl);
+  currentLabel = prefs.getString("label", currentLabel);
+  prefs.end();
+
+  drawKeychainQR(currentUrl);
+
+  delay(200);
+  Serial.print("READY|");
+  Serial.println(currentUrl);
+}
+
+void loop() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\n') {
+      handleSerialCommand(serialBuffer);
+      serialBuffer = "";
+    } else if (c != '\r') {
+      if (serialBuffer.length() < 260) {
+        serialBuffer += c;
+      }
+    }
+  }
+}
