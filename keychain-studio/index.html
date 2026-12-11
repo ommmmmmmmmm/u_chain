@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KeyChain Studio - The Phantom Thief's Field Guide</title>
+    <!-- Google Fonts for Phantom Thief & Modern Typography -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow:wght@500;700&family=Inter:wght@400;600;700&family=Outfit:wght@500;700&display=swap">
+    <link rel="stylesheet" href="static/css/style.css">
+</head>
+<body class="dark-theme">
+    <!-- Main App Container -->
+    <div class="app-container">
+        
+        <!-- Header / Navigation Bar (Persona 5 Phantom Style) -->
+        <header class="app-header">
+            <div class="logo">
+                <span class="logo-icon">🔑</span>
+                <div class="logo-text-group">
+                    <h1>KeyChain Studio</h1>
+                    <span class="sub-badge">THE PHANTOM MAKER</span>
+                </div>
+            </div>
+            
+            <div class="step-indicator">
+                <div class="step step-active" id="step-nav-1">1. INGEST</div>
+                <div class="step-connector"></div>
+                <div class="step" id="step-nav-2">2. PREP &amp; FILTER</div>
+                <div class="step-connector"></div>
+                <div class="step" id="step-nav-3">3. DESIGN STUDIO</div>
+            </div>
+            
+            <div class="header-actions">
+                <button class="btn btn-secondary btn-icon" id="btn-undo" title="Undo" disabled>↩</button>
+                <button class="btn btn-secondary btn-icon" id="btn-redo" title="Redo" disabled>↪</button>
+                <button class="btn btn-primary" id="btn-export-top" style="display: none;">EXPORT PNG</button>
+            </div>
+        </header>
+
+        <!-- Main Workspace -->
+        <main class="workspace-main">
+            
+            <!-- SECTION 1: INGEST / WELCOME SCREEN -->
+            <section class="workspace-section active" id="section-ingest">
+                <div class="welcome-container">
+                    <div class="welcome-text">
+                        <h2>Create Stunning Custom Keychains</h2>
+                        <p>Drag and drop your photos, crop, add professional filters, crop out subjects, and arrange custom layouts for physical keychain displays.</p>
+                    </div>
+                    
+                    <!-- Drag and Drop Upload Zone -->
+                    <div class="upload-zone" id="drop-zone">
+                        <div class="upload-icon">📤</div>
+                        <h3>Drag & drop your photo</h3>
+                        <p>or <span class="browse-link">Browse files</span></p>
+                        <input type="file" id="file-input" accept="image/*" style="display: none;">
+                    </div>
+                    
+                    <!-- Stock Image Shelf -->
+                    <div class="stock-section">
+                        <h4>Try with a Stock Image</h4>
+                        <div class="stock-grid">
+                            <div class="stock-card" id="stock-card-lake">
+                                <img src="static/images/stock_lake.jpg" alt="Stock Lake Photo">
+                                <div class="stock-card-overlay">
+                                    <span>Use Travel Stock Photo</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- SECTION 2: PREPARATION & FILTER SCREEN -->
+            <section class="workspace-section" id="section-prep">
+                <div class="prep-container">
+                    <!-- Left: Image Cropper Viewport -->
+                    <div class="prep-viewport-wrapper">
+                        <div class="viewport-header">
+                            <h3>Crop & Prep Image</h3>
+                            <div class="rotation-quick">
+                                <button class="btn btn-secondary btn-sm" id="btn-rotate-ccw">↺ Rotate -90°</button>
+                                <button class="btn btn-secondary btn-sm" id="btn-rotate-cw">↻ Rotate +90°</button>
+                            </div>
+                        </div>
+                        <div class="cropper-container-wrapper">
+                            <div id="cropper-container"></div>
+                        </div>
+                    </div>
+                    
+                    <!-- Right: Editor Sidebar Settings -->
+                    <div class="prep-sidebar">
+                        <!-- Navigation Tabs inside Prep Sidebar -->
+                        <div class="sidebar-tabs">
+                            <button class="tab-btn active" data-tab="tab-crop">Aspect Ratio</button>
+                            <button class="tab-btn" data-tab="tab-filters">Filters</button>
+                            <button class="tab-btn" data-tab="tab-adjust">Adjust</button>
+                        </div>
+                        
+                        <div class="sidebar-tab-content active" id="tab-crop">
+                            <p class="tab-desc">Choose an aspect ratio for the cropped image:</p>
+                            <div class="ratio-buttons">
+                                <button class="btn btn-tab-option active" data-ratio="2:3">Keychain (2:3)</button>
+                                <button class="btn btn-tab-option" data-ratio="3:4">Portrait (3:4)</button>
+                                <button class="btn btn-tab-option" data-ratio="1:1">Square (1:1)</button>
+                                <button class="btn btn-tab-option" data-ratio="16:9">Wide (16:9)</button>
+                                <button class="btn btn-tab-option" data-ratio="free">Freeform</button>
+                            </div>
+                        </div>
+                        
+                        <div class="sidebar-tab-content" id="tab-filters">
+                            <p class="tab-desc">Select a photo filter effect:</p>
+                            <!-- Filter Intensity Control Overlay -->
+                            <div class="filter-intensity-wrapper" style="margin-bottom: 12px; display: none;">
+                                <label for="filter-intensity">Intensity: <span id="val-filter-intensity">100</span>%</label>
+                                <input type="range" id="filter-intensity" min="0" max="100" value="100" class="slider">
+                            </div>
+                            <div class="filter-grid">
+                                <div class="filter-card active" data-filter="none">
+                                    <div class="filter-preview filter-none"></div>
+                                    <span>Original</span>
+                                </div>
+                                <div class="filter-card" data-filter="bright">
+                                    <div class="filter-preview filter-bright"></div>
+                                    <span>Bright</span>
+                                </div>
+                                <div class="filter-card" data-filter="vivid">
+                                    <div class="filter-preview filter-vivid"></div>
+                                    <span>Vivid</span>
+                                </div>
+                                <div class="filter-card" data-filter="warm">
+                                    <div class="filter-preview filter-warm"></div>
+                                    <span>Warm</span>
+                                </div>
+                                <div class="filter-card" data-filter="dark">
+                                    <div class="filter-preview filter-dark"></div>
+                                    <span>Dark</span>
+                                </div>
+                                <div class="filter-card" data-filter="monochrome">
+                                    <div class="filter-preview filter-mono"></div>
+                                    <span>Mono</span>
+                                </div>
+                                <div class="filter-card" data-filter="sepia">
+                                    <div class="filter-preview filter-sepia"></div>
+                                    <span>Sepia</span>
+                                </div>
+                                <div class="filter-card" data-filter="vintage">
+                                    <div class="filter-preview filter-vintage"></div>
+                                    <span>Vintage</span>
+                                </div>
+                                <div class="filter-card" data-filter="cinematic">
+                                    <div class="filter-preview filter-cinematic"></div>
+                                    <span>Cinematic</span>
+                                </div>
+                                <div class="filter-card" data-filter="sunset">
+                                    <div class="filter-preview filter-sunset"></div>
+                                    <span>Sunset</span>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="sidebar-tab-content" id="tab-adjust">
+                            <p class="tab-desc">Fine-tune photo settings and rotation:</p>
+                            
+                            <div class="control-group">
+                                <label for="adj-brightness">Brightness: <span id="val-brightness">100</span>%</label>
+                                <input type="range" id="adj-brightness" min="50" max="150" value="100" class="slider">
+                            </div>
+                            
+                            <div class="control-group">
+                                <label for="adj-contrast">Contrast: <span id="val-contrast">100</span>%</label>
+                                <input type="range" id="adj-contrast" min="50" max="150" value="100" class="slider">
+                            </div>
+                            
+                            <div class="control-group">
+                                <label for="adj-saturation">Saturation: <span id="val-saturation">100</span>%</label>
+                                <input type="range" id="adj-saturation" min="0" max="200" value="100" class="slider">
+                            </div>
+                            
+                            <div class="control-group">
+                                <label for="adj-rotate-fine">Precision Rotate: <span id="val-rotate-fine">0</span>°</label>
+                                <input type="range" id="adj-rotate-fine" min="-180" max="180" value="0" class="slider">
+                            </div>
+                        </div>
+                        
+                        <!-- Prep Footer buttons -->
+                        <div class="prep-footer-actions">
+                            <button class="btn btn-secondary" id="btn-prep-cancel">Cancel</button>
+                            <button class="btn btn-primary" id="btn-prep-done">Save to Cutouts →</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- SECTION 3: COLLAGE CANVAS STUDIO -->
+            <section class="workspace-section" id="section-studio">
+                <div class="studio-container">
+                    
+                    <!-- Left Sidebar: Assets & Layers -->
+                    <div class="studio-sidebar-left">
+                        <div class="sidebar-panel">
+                            <h3>Cutouts Library</h3>
+                            <p class="panel-subtitle">Click cutout to add to canvas. Click cutout scissors to refine shape.</p>
+                            <div class="cutouts-gallery" id="cutouts-gallery">
+                                <!-- Dynamically loaded from imports -->
+                            </div>
+                            <div class="add-cutout-actions" style="margin-top: 15px;">
+                                <button class="btn btn-secondary btn-full" id="btn-import-direct">Import Photo</button>
+                                <input type="file" id="direct-file-input" accept="image/*" style="display: none;">
+                            </div>
+                        </div>
+                        
+                        <div class="sidebar-panel flex-grow">
+                            <h3>Layers Panel</h3>
+                            <div class="layers-stack" id="layers-stack">
+                                <!-- Dynamic List of Layers -->
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Middle: Dotted Keychain Canvas Workspace -->
+                    <div class="studio-canvas-area">
+                        <!-- Keyring Visual Anchor -->
+                        <div class="keychain-holder-wrapper">
+                            <div class="keyring-metallic-loop"></div>
+                            
+                            <!-- Keychain Canvas Container -->
+                            <div class="keychain-canvas-frame" id="canvas-container">
+                                <!-- HTML5 Interactive Canvas -->
+                                <canvas id="collage-canvas" width="400" height="600"></canvas>
+                                
+                                <!-- Floating Toast for Interactive Feedback -->
+                                <div id="canvas-toast" style="display: none; position: absolute; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(16, 185, 129, 0.95); color: #ffffff; padding: 8px 18px; border-radius: 20px; font-size: 13px; font-weight: 600; font-family: Outfit, sans-serif; box-shadow: 0 4px 20px rgba(0,0,0,0.5); z-index: 100; pointer-events: none; white-space: nowrap;">
+                                    Copied to clipboard!
+                                </div>
+                                
+                                <!-- Floating Transformer Controller bottom bar (from Image 5) -->
+                                <div class="layer-control-floating" id="layer-floating-bar" style="display: none;">
+                                    <button class="btn-float-action" id="btn-float-duplicate" title="Duplicate Layer">
+                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="11" height="11" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                                    </button>
+                                    <button class="btn-float-action" id="btn-float-delete" title="Delete Layer">
+                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                                    </button>
+                                    <button class="btn-float-action" id="btn-float-cutout" title="Scissors Cutout">
+                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Bottom Canvas Toolbar (Text, Draw, Image Layers - from Image 3/4) -->
+                        <div class="canvas-bottom-toolbar">
+                            <button class="toolbar-btn" id="btn-tool-text" title="Add Text Layer">
+                                <span class="tool-icon font-serif">A</span>
+                                <span class="tool-label">Text</span>
+                            </button>
+                            <button class="toolbar-btn" id="btn-tool-draw" title="Draw Brush Layer">
+                                <span class="tool-icon">🎨</span>
+                                <span class="tool-label">Draw</span>
+                            </button>
+                            <button class="toolbar-btn" id="btn-tool-image" title="Add Photo Layer">
+                                <span class="tool-icon">🖼️</span>
+                                <span class="tool-label">Image</span>
+                            </button>
+                            <button class="toolbar-btn" id="btn-tool-cutout" title="Auto Subject Cutout">
+                                <span class="tool-icon">✂️</span>
+                                <span class="tool-label">Auto Cutout</span>
+                            </button>
+                            <button class="toolbar-btn" id="btn-tool-social" title="Add Social Link Card">
+                                <span class="tool-icon">🔗</span>
+                                <span class="tool-label">Social Card</span>
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <!-- Right Sidebar: Contextual Inspector (Text / Drawing settings) -->
+                    <div class="studio-sidebar-right">
+                        <!-- Panel 1: No Selection State -->
+                        <div class="inspector-panel" id="inspector-none">
+                            <h3>Properties</h3>
+                            <p class="empty-state-text">Select an object on the canvas or layers stack to edit properties.</p>
+                        </div>
+                        
+                        <!-- Panel 2: Image Layer Properties -->
+                        <div class="inspector-panel" id="inspector-image" style="display: none;">
+                            <h3>Image Layer</h3>
+                            <div class="control-group">
+                                <label for="img-opacity">Opacity: <span id="val-img-opacity">100</span>%</label>
+                                <input type="range" id="img-opacity" min="0" max="100" value="100" class="slider">
+                            </div>
+                            <div class="btn-group-row">
+                                <button class="btn btn-secondary" id="btn-img-flip-h">Flip Horizontal</button>
+                                <button class="btn btn-secondary" id="btn-img-flip-v">Flip Vertical</button>
+                            </div>
+                            <div class="btn-group-row">
+                                <button class="btn btn-secondary btn-full" id="btn-img-cutout-refine">Auto Cutout Subject</button>
+                            </div>
+                        </div>
+                        
+                        <!-- Panel 3: Text Layer Properties -->
+                        <div class="inspector-panel" id="inspector-text" style="display: none;">
+                            <h3>Text Properties</h3>
+                            <div class="control-group">
+                                <label for="text-val">Content</label>
+                                <textarea id="text-val" rows="2" class="input-text">Hello</textarea>
+                            </div>
+                            
+                            <div class="control-group">
+                                <label for="text-font">Font Family</label>
+                                <select id="text-font" class="input-select">
+                                    <option value="Outfit">Outfit (Sans)</option>
+                                    <option value="Inter">Inter (Clean)</option>
+                                    <option value="Playfair Display">Playfair (Serif)</option>
+                                    <option value="Caveat">Caveat (Script)</option>
+                                    <option value="Courier New">Courier (Mono)</option>
+                                </select>
+                            </div>
+                            
+                            <div class="control-group">
+                                <label for="text-color">Font Color</label>
+                                <div class="color-picker-wrapper">
+                                    <input type="color" id="text-color" value="#a855f7" class="color-picker">
+                                    <input type="text" id="text-color-hex" value="#a855f7" class="input-text input-sm">
+                                </div>
+                            </div>
+                            
+                            <div class="control-group">
+                                <label for="text-size">Size: <span id="val-text-size">32</span>px</label>
+                                <input type="range" id="text-size" min="10" max="100" value="32" class="slider">
+                            </div>
+                            
+                            <div class="btn-group-row">
+                                <button class="btn btn-secondary btn-sm font-bold" id="btn-text-bold">B</button>
+                                <button class="btn btn-secondary btn-sm font-italic" id="btn-text-italic">I</button>
+                                <button class="btn btn-secondary btn-sm" id="btn-text-align-left">左</button>
+                                <button class="btn btn-secondary btn-sm" id="btn-text-align-center">中</button>
+                                <button class="btn btn-secondary btn-sm" id="btn-text-align-right">右</button>
+                            </div>
+                        </div>
+                        
+                        <!-- Panel 4: Brush Drawing Settings -->
+                        <div class="inspector-panel" id="inspector-draw" style="display: none;">
+                            <h3>Brush Tool</h3>
+                            
+                            <div class="control-group">
+                                <label for="draw-color">Brush Color</label>
+                                <div class="color-picker-wrapper">
+                                    <input type="color" id="draw-color" value="#a855f7" class="color-picker">
+                                    <input type="text" id="draw-color-hex" value="#a855f7" class="input-text input-sm">
+                                </div>
+                            </div>
+                            
+                            <div class="control-group">
+                                <label for="draw-size">Brush Size: <span id="val-draw-size">8</span>px</label>
+                                <input type="range" id="draw-size" min="1" max="50" value="8" class="slider">
+                            </div>
+                            
+                            <div class="control-group">
+                                <label for="draw-opacity">Brush Opacity: <span id="val-draw-opacity">100</span>%</label>
+                                <input type="range" id="draw-opacity" min="1" max="100" value="100" class="slider">
+                            </div>
+                            
+                            <div class="btn-group-row">
+                                <button class="btn btn-secondary btn-full" id="btn-draw-clear">Clear Brush Strokes</button>
+                            </div>
+                        </div>
+
+                        <!-- Panel 5: Social Card Layer Properties -->
+                        <div class="inspector-panel" id="inspector-social" style="display: none;">
+                            <h3>Social Card Settings</h3>
+                            
+                            <div class="control-group">
+                                <label for="social-handle">ID / Channel Name / Handle</label>
+                                <input type="text" id="social-handle" class="input-text" value="@username" placeholder="Enter ID or Channel Name">
+                            </div>
+
+                            <div class="control-group">
+                                <label for="social-label">Title Label</label>
+                                <input type="text" id="social-label" class="input-text" value="INSTAGRAM" placeholder="PLATFORM TITLE">
+                            </div>
+
+                            <div class="control-group">
+                                <label for="social-platform">Platform Preset</label>
+                                <select id="social-platform" class="input-select">
+                                    <option value="instagram">Instagram</option>
+                                    <option value="youtube">YouTube</option>
+                                    <option value="snapchat">Snapchat</option>
+                                    <option value="whatsapp">WhatsApp</option>
+                                    <option value="discord">Discord</option>
+                                    <option value="linkedin">LinkedIn</option>
+                                    <option value="email">Email / Gmail</option>
+                                    <option value="twitter">Twitter / X</option>
+                                    <option value="tiktok">TikTok</option>
+                                    <option value="spotify">Spotify</option>
+                                    <option value="custom">Custom Link</option>
+                                </select>
+                            </div>
+                            
+                            <div class="control-group">
+                                <label for="social-color">Glow & Outline Color</label>
+                                <div class="color-picker-wrapper">
+                                    <input type="color" id="social-color" value="#ff2d87" class="color-picker">
+                                    <input type="text" id="social-color-hex" value="#ff2d87" class="input-text input-sm">
+                                </div>
+                            </div>
+
+                            <div class="control-group">
+                                <label for="social-glow">Neon Glow: <span id="val-social-glow">120</span>%</label>
+                                <input type="range" id="social-glow" min="0" max="250" value="120" class="slider">
+                            </div>
+
+                            <div class="control-group">
+                                <label for="social-opacity">Opacity: <span id="val-social-opacity">100</span>%</label>
+                                <input type="range" id="social-opacity" min="0" max="100" value="100" class="slider">
+                            </div>
+                            
+                            <div class="btn-group-row" style="flex-direction: column; gap: 8px;">
+                                <button class="btn btn-secondary btn-full" id="btn-social-copy-test">📋 Test Copy to Clipboard</button>
+                                <button class="btn btn-secondary btn-full" id="btn-social-redirect-test" style="border-color: var(--red); color: #fff;">🚀 Visit Platform (Redirect Test)</button>
+                            </div>
+                        </div>
+                        
+                        <!-- Export Actions -->
+                        <div class="inspector-panel bottom-pinned">
+                            <h3>KeyChain Output</h3>
+                            <button class="btn btn-primary btn-full" id="btn-export-png">VIEW INTERACTIVE OUTPUT ➔</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+        
+        <!-- Loading Spinner Overlay -->
+        <div class="modal-backdrop" id="loading-overlay" style="display: none; flex-direction: column; gap: 16px;">
+            <style>
+                @keyframes spin {
+                    0% { transform: rotate(0deg); }
+                    100% { transform: rotate(360deg); }
+                }
+            </style>
+            <div style="width: 50px; height: 50px; border: 5px solid rgba(255, 255, 255, 0.1); border-top-color: var(--red); border-radius: 50%; animation: spin 1s linear infinite;"></div>
+            <div id="loading-text" style="font-family: var(--font-heading); font-size: 20px; color: white; letter-spacing: 1px; transform: skew(-6deg); text-shadow: 2px 2px 0 var(--red);">AUTO-CUTTING BACKGROUND...</div>
+        </div>
+        
+        <!-- Social Card Creator Modal -->
+        <div class="modal-backdrop" id="social-picker-overlay" style="display: none; align-items: center; justify-content: center; z-index: 1000;">
+            <div class="modal-content" style="background: var(--pn); padding: 18px 24px; border-radius: 0px; border: 4px solid var(--fg); max-width: 540px; width: 92%; box-shadow: 10px 10px 0 var(--red), 16px 16px 0 #000000; max-height: 94vh; overflow-y: auto;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                    <h3 style="margin: 0; color: white; font-family: var(--font-heading); font-size: 24px; transform: skew(-5deg); text-shadow: 2px 2px 0 var(--red); display: flex; align-items: center; gap: 8px;">
+                        <span>🔗</span> ADD SOCIAL / CONTACT CARD
+                    </h3>
+                    <button id="btn-close-social-picker-x" style="background: none; border: none; color: var(--fg); font-size: 28px; cursor: pointer; padding: 4px; line-height: 1; font-family: var(--font-heading);">&times;</button>
+                </div>
+                
+                <p style="color: #cccccc; font-size: 14px; margin-top: 0; margin-bottom: 18px; font-weight: 500;">
+                    Enter your channel name or ID below to create a custom neon-glowing keychain link card.
+                </p>
+
+                <!-- 1. First Option: Enter ID / Channel Name -->
+                <div class="control-group" style="margin-bottom: 16px;">
+                    <label for="modal-social-handle" style="font-weight: 600; color: #f1f1f5; font-size: 14px; display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+                        <span class="tg">1.</span> ENTER ID / CHANNEL NAME / HANDLE <span style="color: var(--red);">*</span>
+                    </label>
+                    <input type="text" id="modal-social-handle" class="input-text" style="width: 100%; box-sizing: border-box; font-size: 15px; padding: 10px 14px;" placeholder="e.g. @your_name or Channel Name" value="@your_channel">
+                </div>
+
+                <!-- 2. Second Option: Choose Platform -->
+                <div class="control-group" style="margin-bottom: 16px;">
+                    <label style="font-weight: 600; color: #f1f1f5; font-size: 14px; display: flex; align-items: center; gap: 6px; margin-bottom: 8px;">
+                        <span class="tg">2.</span> CHOOSE PLATFORM
+                    </label>
+                    <div id="social-picker-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; max-height: 150px; overflow-y: auto; padding: 2px;">
+                        <!-- JS will populate interactive platform selector pills -->
+                    </div>
+                </div>
+
+                <!-- 3. Third Option: Title Label -->
+                <div class="control-group" style="margin-bottom: 16px;">
+                    <label for="modal-social-label" style="font-weight: 600; color: #f1f1f5; font-size: 14px; display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+                        <span class="tg">3.</span> CARD TITLE LABEL
+                    </label>
+                    <input type="text" id="modal-social-label" class="input-text" style="width: 100%; box-sizing: border-box; font-size: 15px; padding: 10px 14px;" placeholder="e.g. YOUTUBE or INSTAGRAM" value="INSTAGRAM">
+                </div>
+
+                <!-- 4. Fourth Option: Glow & Outline Color -->
+                <div class="control-group" style="margin-bottom: 20px;">
+                    <label for="modal-social-color" style="font-weight: 600; color: #f1f1f5; font-size: 14px; display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+                        <span class="tg">4.</span> NEON GLOW COLOR
+                    </label>
+                    <div class="color-picker-wrapper" style="display: flex; gap: 10px; align-items: center;">
+                        <input type="color" id="modal-social-color" value="#ff2d87" class="color-picker" style="height: 38px; width: 44px; cursor: pointer;">
+                        <input type="text" id="modal-social-color-hex" value="#ff2d87" class="input-text" style="flex: 1; font-family: monospace;">
+                    </div>
+                </div>
+
+                <!-- Live Card Preview -->
+                <div style="background: #000000; padding: 16px; border: 2px solid var(--fg); box-shadow: 4px 4px 0 var(--red); margin-bottom: 22px; text-align: center;">
+                    <div style="font-family: var(--font-heading); font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--red); margin-bottom: 10px;">LIVE CARD PREVIEW</div>
+                    <canvas id="modal-preview-canvas" width="320" height="60" style="display: inline-block; vertical-align: middle; max-width: 100%;"></canvas>
+                </div>
+
+                <!-- Modal Actions -->
+                <div style="display: flex; justify-content: flex-end; gap: 12px;">
+                    <button class="btn btn-secondary" id="btn-close-social-picker">CANCEL</button>
+                    <button class="btn btn-primary" id="btn-submit-add-social">ADD CARD TO CANVAS →</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Interactive Output Showcase Modal -->
+        <div class="modal-backdrop" id="output-showcase-overlay" style="display: none; align-items: center; justify-content: center; z-index: 1000;">
+            <div class="modal-content" style="background: var(--pn); padding: 24px 28px; border-radius: 0px; border: 4px solid var(--fg); max-width: 860px; width: 94%; box-shadow: 12px 12px 0 var(--red), 18px 18px 0 #000000; max-height: 94vh; overflow-y: auto;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                    <h3 style="margin: 0; color: white; font-family: var(--font-heading); font-size: 26px; transform: skew(-5deg); text-shadow: 2px 2px 0 var(--red); display: flex; align-items: center; gap: 10px;">
+                        <span>🔑</span> INTERACTIVE KEYCHAIN OUTPUT
+                    </h3>
+                    <button id="btn-close-output-modal" style="background: none; border: none; color: var(--fg); font-size: 28px; cursor: pointer; padding: 4px; line-height: 1; font-family: var(--font-heading);">&times;</button>
+                </div>
+                
+                <p style="color: #cccccc; font-size: 14px; margin-top: 0; margin-bottom: 20px; font-weight: 500;">
+                    Below is your final compiled keychain image. <strong>Click any social card to redirect to the specific platform</strong>, or <strong>click "Copy" to copy the handle</strong> to your clipboard.
+                </p>
+
+                <!-- Two-Column Showcase Layout -->
+                <div style="display: grid; grid-template-columns: minmax(320px, 360px) 1fr; gap: 24px; align-items: start;">
+                    
+                    <!-- Left: Interactive Keychain Display with Live Hotspots -->
+                    <div style="display: flex; flex-direction: column; align-items: center;">
+                        <div id="output-keychain-wrapper" style="position: relative; width: 340px; height: 510px; border-radius: 30px; border: 4px solid var(--fg); box-shadow: 8px 8px 0 var(--red), 14px 14px 0 #000000; background: #000000; overflow: hidden;">
+                            <img id="output-display-img" src="" alt="Output Keychain" style="width: 100%; height: 100%; object-fit: contain; display: block;">
+                            <div id="output-hotspots-container" style="position: absolute; inset: 0; pointer-events: auto;">
+                                <!-- Live clickable redirection & copy hotspots mapped here -->
+                            </div>
+                        </div>
+                        <span style="font-size: 12px; color: var(--text-muted); margin-top: 10px; font-weight: 600;">✨ Interactive Live Preview (Scale 85%)</span>
+                    </div>
+
+                    <!-- Right: Format Exporters & Detected Cards -->
+                    <div style="display: flex; flex-direction: column; gap: 16px;">
+                        
+                        <!-- Format Downloads Card -->
+                        <div style="background: #000000; border: 3px solid var(--fg); box-shadow: 5px 5px 0 var(--red); padding: 18px;">
+                            <h4 style="margin: 0 0 12px 0; color: #ffffff; font-size: 18px; transform: skew(-4deg); text-shadow: 2px 2px 0 var(--red);">
+                                EXPORT IN ANY FORMAT
+                            </h4>
+                            <p style="font-size: 12.5px; color: #aaa; margin: 0 0 14px 0;">
+                                Choose between interactive formats with built-in redirection and copy, or standard high-res image:
+                            </p>
+                            <div style="display: flex; flex-direction: column; gap: 10px;">
+                                <button class="btn btn-primary" id="btn-download-interactive-html" style="font-size: 14px; padding: 10px 14px; justify-content: flex-start;">
+                                    <span>🌐</span> Download Interactive Web Card (.html)
+                                </button>
+                                <button class="btn btn-secondary" id="btn-download-interactive-svg" style="font-size: 14px; padding: 10px 14px; justify-content: flex-start; border-color: var(--fg);">
+                                    <span>⚡</span> Download Interactive Vector Image (.svg)
+                                </button>
+                                <button class="btn btn-secondary" id="btn-download-clean-png" style="font-size: 14px; padding: 10px 14px; justify-content: flex-start;">
+                                    <span>🖼️</span> Download Transparent Image (.png)
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Detected Cards List with Instant Actions -->
+                        <div style="background: #000000; border: 3px solid var(--fg); box-shadow: 5px 5px 0 var(--red); padding: 18px; flex-grow: 1;">
+                            <h4 style="margin: 0 0 10px 0; color: #ffffff; font-size: 18px; transform: skew(-4deg); text-shadow: 2px 2px 0 var(--red);">
+                                DETECTED SOCIAL CARDS
+                            </h4>
+                            <div id="output-cards-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 200px; overflow-y: auto;">
+                                <!-- Dynamically populated list of active cards with visit and copy buttons -->
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+
+                <!-- Modal Bottom Close -->
+                <div style="display: flex; justify-content: flex-end; margin-top: 20px;">
+                    <button class="btn btn-secondary" id="btn-close-output-modal-bottom">CLOSE PREVIEW</button>
+                </div>
+            </div>
+        </div>
+        
+    </div>
+
+    <!-- Load App Scripts -->
+    <script src="static/js/cropper.js"></script>
+    <script src="static/js/app.js"></script>
+</body>
+</html>

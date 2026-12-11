@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Social Cards Neon Glow Preview</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            margin: 0;
+            padding: 30px;
+            background: #0b0c10;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-family: 'Outfit', sans-serif;
+            color: #ffffff;
+        }
+        h2 {
+            margin-bottom: 24px;
+            font-size: 24px;
+            letter-spacing: 0.5px;
+            color: #f1f1f5;
+        }
+        .canvas-frame {
+            background: #12131a;
+            padding: 30px 40px;
+            border-radius: 24px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <h2>KeyChain Studio — Social Cards Neon Glow</h2>
+    <div class="canvas-frame">
+        <canvas id="preview-canvas" width="600" height="460"></canvas>
+    </div>
+
+    <script src="static/js/app.js"></script>
+    <script>
+        window.addEventListener('load', () => {
+            const canvas = document.getElementById('preview-canvas');
+            const ctx = canvas.getContext('2d');
+
+            // Instantiate dummy app controller to reuse drawSocialCard & drawSocialIcon
+            const app = new AppController();
+
+            // Clear
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Cards to showcase in 2 columns like reference image
+            const cards = [
+                { platform: 'instagram', label: 'INSTAGRAM', handle: '@aryxn.__', color: '#ff2d87', glow: 130, x: 30, y: 30, width: 250, height: 56, rotation: 0, opacity: 1 },
+                { platform: 'discord', label: 'DISCORD', handle: 'aryxn_07', color: '#5865f2', glow: 130, x: 320, y: 30, width: 250, height: 56, rotation: 0, opacity: 1 },
+                { platform: 'whatsapp', label: 'WHATSAPP', handle: '+91 98765 43210', color: '#00e676', glow: 130, x: 30, y: 110, width: 250, height: 56, rotation: 0, opacity: 1 },
+                { platform: 'linkedin', label: 'LINKEDIN', handle: 'linkedin.com/in/aryxn', color: '#0095ff', glow: 130, x: 320, y: 110, width: 250, height: 56, rotation: 0, opacity: 1 },
+                { platform: 'snapchat', label: 'SNAPCHAT', handle: 'aryxn_here', color: '#ffd600', glow: 130, x: 30, y: 190, width: 250, height: 56, rotation: 0, opacity: 1 },
+                { platform: 'email', label: 'EMAIL', handle: 'aryan@example.com', color: '#ff3b30', glow: 130, x: 320, y: 190, width: 250, height: 56, rotation: 0, opacity: 1 },
+                { platform: 'twitter', label: 'TWITTER / X', handle: '@aryxn', color: '#1da1f2', glow: 130, x: 30, y: 270, width: 250, height: 56, rotation: 0, opacity: 1 },
+                { platform: 'spotify', label: 'SPOTIFY', handle: 'Spotify Playlist', color: '#1ed760', glow: 130, x: 320, y: 270, width: 250, height: 56, rotation: 0, opacity: 1 },
+                { platform: 'tiktok', label: 'TIKTOK', handle: '@aryxn.tiktok', color: '#00f2fe', glow: 130, x: 30, y: 350, width: 250, height: 56, rotation: 0, opacity: 1 },
+                { platform: 'youtube', label: 'YOUTUBE', handle: 'youtube.com/@aryxn', color: '#ff2851', glow: 130, x: 320, y: 350, width: 250, height: 56, rotation: 0, opacity: 1 }
+            ];
+
+            // Render all cards
+            cards.forEach(card => {
+                app.drawSocialCard(ctx, card);
+            });
+            
+            document.body.setAttribute('data-rendered', 'true');
+        });
+    </script>
+</body>
+</html>
