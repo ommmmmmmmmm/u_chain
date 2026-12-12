@@ -1,4 +1,4 @@
-// ESP32 Web Serial Controller & 128x64 OLED QR Preview
+// ESP32 Web Serial Controller & Live 128x64 OLED (QR + Dasai Mochi) Preview
 
 class ESP32SyncController {
     constructor(appController) {
@@ -12,6 +12,10 @@ class ESP32SyncController {
         this.pendingAckResolve = null;
         this.pendingAckTimeout = null;
         this.rxBuffer = '';
+        this.previewMode = 'qr'; // 'qr' | 'idle'
+        this.previewTimer = null;
+        this.cachedQrUrl = null;
+        this.cachedQrObj = null;
 
         this.bindUI();
         this.fetchNetworkInfo();
@@ -27,7 +31,7 @@ class ESP32SyncController {
         if (btnOpenFromOutput) {
             btnOpenFromOutput.onclick = async () => {
                 await this.app.publishCurrentPage({ silentIfUnchanged: false });
-                if (this.app.currentUser && this.app.publishedPage) {
+                if (this.app.currentUser && this.app.hasAnyPublishedPage()) {
                     this.openModal();
                 }
             };
@@ -42,26 +46,39 @@ class ESP32SyncController {
         const btnUseOrigin = document.getElementById('btn-esp-use-origin');
         const urlInput = document.getElementById('esp-target-url');
         const labelInput = document.getElementById('esp-oled-label');
+        const btnPrevQr = document.getElementById('btn-esp-preview-qr');
+        const btnPrevIdle = document.getElementById('btn-esp-preview-idle');
+        const btnEditMochi = document.getElementById('btn-esp-edit-mochi');
 
         if (btnConnect) btnConnect.onclick = () => this.connect();
         if (btnDisconnect) btnDisconnect.onclick = () => this.disconnect();
         if (btnPush) btnPush.onclick = () => this.pushQR();
+        if (btnUseLan) btnUseLan.onclick = () => this.applyDefaultUrl('lan');
+        if (btnUseOrigin) btnUseOrigin.onclick = () => this.applyDefaultUrl('origin');
+        if (urlInput) urlInput.oninput = () => this.renderOledPreview();
+        if (labelInput) labelInput.oninput = () => this.renderOledPreview();
 
-        if (btnUseLan) {
-            btnUseLan.onclick = () => {
-                this.applyDefaultUrl('lan');
+        if (btnPrevQr) {
+            btnPrevQr.onclick = () => {
+                this.previewMode = 'qr';
+                btnPrevQr.classList.add('active');
+                if (btnPrevIdle) btnPrevIdle.classList.remove('active');
+                this.renderOledPreview();
             };
         }
-        if (btnUseOrigin) {
-            btnUseOrigin.onclick = () => {
-                this.applyDefaultUrl('origin');
+        if (btnPrevIdle) {
+            btnPrevIdle.onclick = () => {
+                this.previewMode = 'idle';
+                btnPrevIdle.classList.add('active');
+                if (btnPrevQr) btnPrevQr.classList.remove('active');
+                this.renderOledPreview();
             };
         }
-        if (urlInput) {
-            urlInput.oninput = () => this.renderOledPreview();
-        }
-        if (labelInput) {
-            labelInput.oninput = () => this.renderOledPreview();
+        if (btnEditMochi) {
+            btnEditMochi.onclick = () => {
+                this.closeModal();
+                this.app.openMochiQuiz();
+            };
         }
     }
 
@@ -107,6 +124,15 @@ class ESP32SyncController {
         this.renderOledPreview();
     }
 
+    updateActiveMochiSummary() {
+        const el = document.getElementById('esp-active-mochi-label');
+        if (!el || !window.MochiEngine) return;
+        const mochi = this.app.getCompanionMochi();
+        const topName = window.MochiEngine.TRAIT_LABELS.top[mochi.top_style | 0] || 'Mochi';
+        const eyeName = window.MochiEngine.TRAIT_LABELS.eyes[mochi.eye_style | 0] || '';
+        el.textContent = `${mochi.name} · ${topName} · ${eyeName}`;
+    }
+
     async openModal() {
         await this.fetchNetworkInfo();
         const overlay = document.getElementById('esp32-sync-overlay');
@@ -122,8 +148,8 @@ class ESP32SyncController {
             if (!this.app.currentUser) {
                 warnNotPublished.innerHTML = 'Log in and publish your page first so your QR points to your personal page.';
                 warnNotPublished.style.display = 'block';
-            } else if (!this.app.publishedPage) {
-                warnNotPublished.innerHTML = 'You have not published your page yet. Click <strong>Publish Page</strong> in the studio first so scanning the QR opens your latest design.';
+            } else if (!this.app.hasAnyPublishedPage()) {
+                warnNotPublished.innerHTML = 'You have not published a Personal or Professional page yet. Click <strong>Publish</strong> in the studio first so scanning the QR opens your latest design.';
                 warnNotPublished.style.display = 'block';
             } else {
                 warnNotPublished.style.display = 'none';
@@ -131,14 +157,29 @@ class ESP32SyncController {
         }
 
         this.applyDefaultUrl('auto');
+        this.updateActiveMochiSummary();
         this.updateConnectionUI();
-        this.renderOledPreview();
         overlay.style.display = 'flex';
+        this.startPreviewAnimation();
     }
 
     closeModal() {
+        this.stopPreviewAnimation();
         const overlay = document.getElementById('esp32-sync-overlay');
         if (overlay) overlay.style.display = 'none';
+    }
+
+    startPreviewAnimation() {
+        this.stopPreviewAnimation();
+        this.renderOledPreview();
+        this.previewTimer = setInterval(() => this.renderOledPreview(), 80);
+    }
+
+    stopPreviewAnimation() {
+        if (this.previewTimer) {
+            clearInterval(this.previewTimer);
+            this.previewTimer = null;
+        }
     }
 
     log(msg) {
@@ -177,61 +218,40 @@ class ESP32SyncController {
         const urlInput = document.getElementById('esp-target-url');
         const labelInput = document.getElementById('esp-oled-label');
         const metaEl = document.getElementById('esp-qr-meta');
-        if (!canvas || !urlInput || !window.MiniQRCode) return;
+        if (!canvas || !urlInput) return;
 
-        const ctx = canvas.getContext('2d');
-        const url = (urlInput.value || '').trim() || 'https://keychain.local';
-        const label = ((labelInput ? labelInput.value : '') || '@keychain').trim().slice(0, 14);
+        const mochi = this.app.getCompanionMochi();
 
-        // Canvas is 256x128 (exact 2x scale of 128x64 OLED)
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, 0, 256, 128);
-
-        try {
-            const qr = window.MiniQRCode.encode(url);
-            const n = qr.size; // e.g. 29 for V3, 33 for V4
-            const scale = n <= 30 ? 2 : 1; // 1x OLED pixels per QR module
-            const qrPx = n * scale; // OLED pixels
-            const quiet = 3; // OLED pixels quiet zone
-            const boxPx = qrPx + quiet * 2;
-            const oledX = Math.max(64, 128 - boxPx);
-            const oledY = Math.floor((64 - boxPx) / 2);
-
-            // Draw white quiet-zone background on right half
-            ctx.fillStyle = '#e8f7ff';
-            ctx.fillRect(oledX * 2, oledY * 2, boxPx * 2, boxPx * 2);
-
-            // Draw dark QR modules
-            ctx.fillStyle = '#05080d';
-            for (let r = 0; r < n; r++) {
-                for (let c = 0; c < n; c++) {
-                    if (qr.modules[r][c]) {
-                        ctx.fillRect(
-                            (oledX + quiet + c * scale) * 2,
-                            (oledY + quiet + r * scale) * 2,
-                            scale * 2,
-                            scale * 2
-                        );
-                    }
-                }
-            }
-
-            // Draw left-pane OLED text simulation
-            ctx.fillStyle = '#e8f7ff';
-            ctx.font = 'bold 16px monospace';
-            ctx.fillText('KEYCHAIN', 8, 28);
-            ctx.fillRect(8, 34, 108, 2);
-            ctx.font = 'bold 14px monospace';
-            ctx.fillText(label, 8, 62);
-            ctx.font = '12px monospace';
-            ctx.fillStyle = '#8ad4ff';
-            ctx.fillText('SCAN QR ->', 8, 108);
-
+        if (this.previewMode === 'idle' && window.MochiEngine) {
+            window.MochiEngine.renderOledIdle(canvas, mochi, Date.now(), 0);
             if (metaEl) {
-                metaEl.textContent = `QR v${qr.version} (${n}×${n}) · ${url.length} chars · ${scale}x OLED scale`;
+                metaEl.textContent = `Idle Dasai Mochi: ${mochi.name} · Touch GPIO 4 for QR`;
                 metaEl.style.color = '#9ca3af';
             }
+            return;
+        }
+
+        const url = (urlInput.value || '').trim() || 'https://keychain.local';
+        const label = ((labelInput ? labelInput.value : '') || (mochi && mochi.name) || '@keychain').trim().slice(0, 12);
+
+        try {
+            if (this.cachedQrUrl !== url && window.MiniQRCode) {
+                this.cachedQrObj = window.MiniQRCode.encode(url);
+                this.cachedQrUrl = url;
+            }
+            if (window.MochiEngine && this.cachedQrObj) {
+                window.MochiEngine.renderOledWithQR(canvas, mochi, this.cachedQrObj, label, Date.now());
+                const n = this.cachedQrObj.size;
+                const scale = n <= 30 ? 2 : 1;
+                if (metaEl) {
+                    metaEl.textContent = `QR v${this.cachedQrObj.version} (${n}×${n}, ${scale}x) + ${(mochi && mochi.name) || 'Mochi'} · ${url.length} chars`;
+                    metaEl.style.color = '#9ca3af';
+                }
+            }
         } catch (err) {
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#05080d';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
             ctx.fillStyle = '#ff6b78';
             ctx.font = 'bold 13px monospace';
             ctx.fillText('URL TOO LONG', 16, 64);
@@ -266,7 +286,6 @@ class ESP32SyncController {
 
             this.readLoopDone = this.startReadLoop();
 
-            // Wait briefly for ESP32 auto-reset on port open, then ping
             setTimeout(() => {
                 if (this.isConnected) {
                     this.sendLine('PING');
@@ -304,11 +323,9 @@ class ESP32SyncController {
     handleSerialLine(line) {
         this.log(`ESP32: ${line}`);
         if (line.startsWith('OK|')) {
-            const updatedUrl = line.slice(3);
-            this.updateConnectionUI('SYNCED TO ESP32 ✓');
-            this.app.showToast('⚡ ESP32 QR updated!');
+            const payload = line.slice(3);
             if (this.pendingAckResolve) {
-                this.pendingAckResolve({ ok: true, url: updatedUrl });
+                this.pendingAckResolve({ ok: true, payload });
                 this.pendingAckResolve = null;
             }
         } else if (line.startsWith('ERR|')) {
@@ -330,6 +347,26 @@ class ESP32SyncController {
         await this.writer.write(line + '\n');
     }
 
+    sendAndWaitAck(line, timeoutMs = 4000) {
+        return new Promise(async (resolve, reject) => {
+            try {
+                this.pendingAckResolve = resolve;
+                clearTimeout(this.pendingAckTimeout);
+                this.pendingAckTimeout = setTimeout(() => {
+                    if (this.pendingAckResolve) {
+                        this.pendingAckResolve({ ok: false, timeout: true });
+                        this.pendingAckResolve = null;
+                    }
+                }, timeoutMs);
+                await this.sendLine(line);
+            } catch (err) {
+                clearTimeout(this.pendingAckTimeout);
+                this.pendingAckResolve = null;
+                reject(err);
+            }
+        });
+    }
+
     async pushQR() {
         if (!this.isConnected) {
             this.app.showToast('Connect your ESP32 via USB first.');
@@ -348,38 +385,34 @@ class ESP32SyncController {
             return;
         }
 
-        // Clean pipe delimiters from URL if any
         const safeUrl = url.replace(/[|\r\n]/g, '');
 
         try {
-            // If user is logged in and hasn't published yet, publish automatically before flashing QR
-            if (this.app.currentUser && !this.app.publishedPage) {
+            if (this.app.currentUser && !this.app.getActivePublishedPage()) {
                 await this.app.publishCurrentPage({ silentIfUnchanged: true });
             }
 
-            this.updateConnectionUI('UPDATING QR...');
-            const ackPromise = new Promise((resolve) => {
-                this.pendingAckResolve = resolve;
-                clearTimeout(this.pendingAckTimeout);
-                this.pendingAckTimeout = setTimeout(() => {
-                    if (this.pendingAckResolve) {
-                        this.pendingAckResolve({ ok: false, timeout: true });
-                        this.pendingAckResolve = null;
-                    }
-                }, 4000);
-            });
-
-            await this.sendLine(`SET_QR|${safeUrl}|${label}`);
-            const result = await ackPromise;
+            this.updateConnectionUI('SYNCING QR + MOCHI...');
+            const qrAck = await this.sendAndWaitAck(`SET_QR|${safeUrl}|${label}`);
             clearTimeout(this.pendingAckTimeout);
-            if (!result.ok) {
-                if (result.timeout) {
-                    this.updateConnectionUI('SENT (NO ACK)', false);
-                    this.log('Sent command, waiting on ESP32 response timed out. Check OLED screen.');
-                } else {
-                    this.app.showToast('ESP32 rejected QR: ' + result.error);
+            if (!qrAck.ok && !qrAck.timeout) {
+                this.app.showToast('ESP32 rejected QR: ' + qrAck.error);
+                return;
+            }
+
+            if (window.MochiEngine) {
+                const mochi = this.app.getCompanionMochi();
+                const cmd = window.MochiEngine.toSerialCommand(mochi);
+                const mAck = await this.sendAndWaitAck(cmd);
+                clearTimeout(this.pendingAckTimeout);
+                if (!mAck.ok && !mAck.timeout) {
+                    this.app.showToast('ESP32 rejected Mochi: ' + mAck.error);
+                    return;
                 }
             }
+
+            this.updateConnectionUI('SYNCED QR + MOCHI ✓');
+            this.app.showToast('⚡ Synced QR & Inspired Dasai Mochi to ESP32!');
         } catch (err) {
             this.updateConnectionUI('SEND FAILED', true);
             this.log(`Send error: ${err.message}`);
@@ -412,4 +445,3 @@ class ESP32SyncController {
 }
 
 window.ESP32SyncController = ESP32SyncController;
-

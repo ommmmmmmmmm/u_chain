@@ -2,169 +2,75 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% if not_found %}Page Not Found · KeyChain Studio{% else %}{{ page.title }} · KeyChain Studio{% endif %}</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>{% if mode == 'not_found' %}Not Found · KeyChain{% elif mode == 'approved' %}{{ page.title }}{% else %}@{{ username }} · KeyChain{% endif %}</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow:wght@500;700&display=swap">
     <style>
         :root {
-            --bg: #0a0a0a;
+            --bg: #070709;
             --fg: #f5f5f5;
-            --pn: #171717;
+            --pn: #141418;
             --red: #e60012;
-            --mut: #999999;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
+        html, body {
+            width: 100%;
+            height: 100%;
             background: var(--bg);
-            background-image: radial-gradient(circle, rgba(255,255,255,0.06) 1.5px, transparent 1.5px);
-            background-size: 18px 18px;
             color: var(--fg);
             font-family: 'Barlow', system-ui, sans-serif;
-            min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            padding: 20px 16px 48px;
-        }
-        .topbar {
-            width: 100%;
-            max-width: 880px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            margin-bottom: 18px;
-        }
-        .brand {
-            font-family: 'Anton', Impact, sans-serif;
-            font-size: 20px;
-            letter-spacing: 1px;
-            color: #fff;
-            transform: skew(-6deg);
-            text-shadow: 2px 2px 0 var(--red);
-            text-decoration: none;
-        }
-        .pill-btn {
-            font-family: 'Anton', Impact, sans-serif;
-            font-size: 13px;
-            letter-spacing: 0.7px;
-            padding: 7px 14px;
-            background: #000;
-            color: #fff;
-            border: 2px solid var(--fg);
-            box-shadow: 3px 3px 0 var(--red);
-            transform: skew(-8deg);
-            text-decoration: none;
-            cursor: pointer;
-            transition: transform 0.15s ease, background 0.15s ease;
-        }
-        .pill-btn:hover {
-            background: var(--red);
-            transform: skew(-8deg) translate(-1px, -1px);
-        }
-        .profile-header {
-            text-align: center;
-            margin-bottom: 18px;
-            max-width: 600px;
-        }
-        .profile-header h1 {
-            font-family: 'Anton', Impact, sans-serif;
-            font-size: clamp(26px, 5vw, 38px);
-            letter-spacing: 1px;
-            transform: skew(-5deg);
-            text-shadow: 3px 3px 0 var(--red), 5px 5px 0 #000;
-            margin-bottom: 4px;
-        }
-        .profile-handle {
-            display: inline-block;
-            background: var(--red);
-            color: #fff;
-            font-family: 'Anton', Impact, sans-serif;
-            font-size: 13px;
-            letter-spacing: 1px;
-            padding: 2px 10px;
-            transform: skew(-10deg);
-            border: 2px solid #000;
-            margin-bottom: 6px;
-        }
-        .profile-subtitle {
-            color: #cccccc;
-            font-size: 14px;
-            margin-top: 4px;
-        }
-        .showcase-grid {
-            width: 100%;
-            max-width: 880px;
-            display: grid;
-            grid-template-columns: minmax(260px, 380px) 1fr;
-            gap: 28px;
-            align-items: start;
-            justify-content: center;
-        }
-        @media (max-width: 760px) {
-            .showcase-grid {
-                grid-template-columns: 1fr;
-                justify-items: center;
-            }
-        }
-        .keychain-holder {
-            position: relative;
-            width: 100%;
-            max-width: 380px;
-            padding-top: 32px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-        }
-        .keyring-loop {
-            position: absolute;
-            top: 0;
-            width: 54px;
-            height: 54px;
-            border-radius: 50%;
-            border: 5px solid #b5b5be;
-            box-shadow: inset 0 2px 4px rgba(255,255,255,0.8), 0 4px 10px rgba(0,0,0,0.6);
-            z-index: 5;
-            pointer-events: none;
-        }
-        .keyring-loop::after {
-            content: '';
-            position: absolute;
-            top: 36px;
-            left: calc(50% - 7px);
-            width: 14px;
-            height: 22px;
-            border-radius: 4px;
-            background: linear-gradient(90deg, #8a8a93 0%, #d1d1d6 50%, #8a8a93 100%);
-        }
-        .keychain-frame {
-            position: relative;
-            width: 100%;
-            aspect-ratio: 400 / 600;
-            border-radius: 32px;
-            background: rgba(18, 18, 22, 0.96);
-            border: 4px solid var(--fg);
-            box-shadow: 8px 8px 0 var(--red), 14px 14px 0 #000;
             overflow: hidden;
-            z-index: 10;
         }
-        .keychain-frame img {
+        body {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100dvh;
+            padding: 8px;
+        }
+
+        /* Full-page image showcase */
+        #fullpage-view {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            height: 100%;
+        }
+
+        .keychain-stage {
+            position: relative;
+            aspect-ratio: 400 / 600;
+            height: min(calc(100dvh - 16px), calc(96vw * 1.5));
+            width: auto;
+            max-width: 96vw;
+            background: transparent;
+            border-radius: 28px;
+            overflow: hidden;
+        }
+
+        .keychain-stage img {
             width: 100%;
             height: 100%;
             display: block;
             object-fit: contain;
+            user-select: none;
+            -webkit-user-drag: none;
         }
+
         .hotspots-layer {
             position: absolute;
             inset: 0;
         }
+
         .hotspot {
             position: absolute;
             transform-origin: center center;
             z-index: 20;
-            transition: box-shadow 0.15s ease, background 0.15s ease;
+            border-radius: 999px;
+            transition: background 0.15s ease;
         }
         .hotspot:hover {
             background: rgba(255, 255, 255, 0.08);
@@ -192,111 +98,43 @@
         .hotspot-copy:hover {
             background: rgba(255, 255, 255, 0.22);
         }
-        .hint-text {
-            font-size: 12px;
-            color: var(--mut);
-            margin-top: 12px;
-            text-align: center;
-        }
-        .links-panel {
-            width: 100%;
+
+        /* Waiting / Denied / Not Found Cards */
+        .status-card {
+            max-width: 420px;
+            width: 92%;
             background: var(--pn);
             border: 4px solid var(--fg);
-            box-shadow: 8px 8px 0 var(--red), 14px 14px 0 #000;
-            padding: 20px;
-        }
-        .links-panel h2 {
-            font-family: 'Anton', Impact, sans-serif;
-            font-size: 20px;
-            transform: skew(-4deg);
-            text-shadow: 2px 2px 0 var(--red);
-            margin-bottom: 14px;
-            letter-spacing: 0.5px;
-        }
-        .links-list {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-        .link-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            padding: 10px 12px;
-            background: #0a0a0a;
-            border: 2px solid var(--fg);
-            box-shadow: 3px 3px 0 #000;
-        }
-        .link-meta {
-            min-width: 0;
-            flex: 1;
-        }
-        .link-platform {
-            font-family: 'Anton', Impact, sans-serif;
-            font-size: 12px;
-            letter-spacing: 0.7px;
-            display: block;
-        }
-        .link-handle {
-            font-size: 14px;
-            font-weight: 700;
-            color: #fff;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            display: block;
-        }
-        .link-actions {
-            display: flex;
-            gap: 6px;
-            flex-shrink: 0;
-        }
-        .btn-sm {
-            font-family: 'Anton', Impact, sans-serif;
-            font-size: 12px;
-            letter-spacing: 0.5px;
-            padding: 6px 11px;
-            border: 2px solid var(--fg);
-            background: #141414;
-            color: #fff;
-            text-decoration: none;
-            cursor: pointer;
-            transition: background 0.15s ease;
-        }
-        .btn-sm:hover { background: #262626; }
-        .btn-sm-red {
-            background: var(--red);
-            border-color: #000;
-        }
-        .btn-sm-red:hover { background: #ff1a2b; }
-        .empty-card {
-            color: var(--mut);
-            font-size: 14px;
-            padding: 16px 0;
+            box-shadow: 10px 10px 0 var(--red), 16px 16px 0 #000000;
+            padding: 28px 24px;
             text-align: center;
         }
-        .not-found-box {
-            max-width: 480px;
-            background: var(--pn);
-            border: 4px solid var(--fg);
-            box-shadow: 10px 10px 0 var(--red), 16px 16px 0 #000;
-            padding: 32px 24px;
-            text-align: center;
-            margin-top: 40px;
-        }
-        .not-found-box h1 {
+        .status-card h1 {
             font-family: 'Anton', Impact, sans-serif;
-            font-size: 30px;
+            font-size: 26px;
+            letter-spacing: 0.8px;
             transform: skew(-5deg);
-            text-shadow: 3px 3px 0 var(--red);
-            margin-bottom: 12px;
+            text-shadow: 2px 2px 0 var(--red);
+            margin-bottom: 10px;
         }
-        .not-found-box p {
-            color: #ccc;
-            margin-bottom: 20px;
-            font-size: 15px;
+        .status-card p {
+            color: #cccccc;
+            font-size: 14.5px;
+            line-height: 1.5;
         }
+        .spinner {
+            width: 46px;
+            height: 46px;
+            margin: 0 auto 16px;
+            border: 4px solid rgba(255, 255, 255, 0.12);
+            border-top-color: var(--red);
+            border-radius: 50%;
+            animation: spin 0.9s linear infinite;
+        }
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
         #toast {
             position: fixed;
             bottom: 24px;
@@ -316,76 +154,54 @@
     </style>
 </head>
 <body>
-    <div class="topbar">
-        <a href="/" class="brand">🔑 KEYCHAIN STUDIO</a>
-        <a href="/" class="pill-btn">CREATE YOURS ➔</a>
+    {% if mode == 'not_found' %}
+    <div class="status-card">
+        <h1>NO KEYCHAIN FOUND</h1>
+        <p>No published page exists for <strong>@{{ requested_username }}</strong> yet.</p>
     </div>
 
-    {% if not_found %}
-    <div class="not-found-box">
-        <h1>NO KEYCHAIN PUBLISHED YET</h1>
-        <p>The page for <strong>@{{ requested_username }}</strong> doesn't exist yet or hasn't been published from KeyChain Studio.</p>
-        <a href="/" class="pill-btn" style="background: var(--red); border-color: #000; display: inline-block;">OPEN STUDIO</a>
-    </div>
-    {% else %}
-    <div class="profile-header">
-        <span class="profile-handle">@{{ page.username }}</span>
-        <h1>{{ page.title }}</h1>
-        {% if page.subtitle %}
-        <p class="profile-subtitle">{{ page.subtitle }}</p>
-        {% endif %}
+    {% elif mode == 'pending' %}
+    <div id="pending-view" class="status-card">
+        <div class="spinner"></div>
+        <h1>REQUESTING ACCESS</h1>
+        <p>Waiting for <strong>@{{ username }}</strong> to choose whether to share their Personal Page, Professional Page, or keep it private...</p>
     </div>
 
-    <div class="showcase-grid">
-        <div class="keychain-holder">
-            <div class="keyring-loop"></div>
-            <div class="keychain-frame">
-                <img src="/u/{{ page.slug }}/image.png?v={{ page.updated_at }}" alt="{{ page.title }} Keychain">
-                <div class="hotspots-layer">
-                    {% for h in hotspots %}
-                    <div class="hotspot"
-                         style="left: {{ (h.x / 400.0) * 100 }}%;
-                                top: {{ (h.y / 600.0) * 100 }}%;
-                                width: {{ (h.width / 400.0) * 100 }}%;
-                                height: {{ (h.height / 600.0) * 100 }}%;
-                                transform: rotate({{ h.rotation }}rad);
-                                border-radius: 999px;">
-                        <a href="{{ h.redirect_url }}"
-                           target="_blank"
-                           rel="noopener noreferrer"
-                           class="hotspot-link"
-                           title="Open {{ h.label }} ({{ h.handle }})"></a>
-                        <button type="button"
-                                class="hotspot-copy"
-                                data-handle="{{ h.handle }}"
-                                title="Copy {{ h.handle }}"></button>
-                    </div>
-                    {% endfor %}
-                </div>
-            </div>
-            <p class="hint-text">Tap any card on the keychain to open, or tap Copy.</p>
+    <div id="denied-view" class="status-card" style="display: none;">
+        <h1>NOT SHARED</h1>
+        <p>The keychain owner chose not to share their page for this scan.</p>
+    </div>
+
+    <div id="fullpage-view" style="display: none;">
+        <div class="keychain-stage">
+            <img id="fullpage-img" src="" alt="KeyChain">
+            <div id="hotspots-layer" class="hotspots-layer"></div>
         </div>
+    </div>
 
-        <div class="links-panel">
-            <h2>🔗 SOCIAL &amp; CONTACT LINKS</h2>
-            {% if hotspots %}
-            <div class="links-list">
-                {% for h in hotspots %}
-                <div class="link-row">
-                    <div class="link-meta">
-                        <span class="link-platform" style="color: {{ h.color }};">{{ h.label | upper }}</span>
-                        <span class="link-handle">{{ h.handle }}</span>
-                    </div>
-                    <div class="link-actions">
-                        <a href="{{ h.redirect_url }}" target="_blank" rel="noopener noreferrer" class="btn-sm">VISIT ↗</a>
-                        <button type="button" class="btn-sm btn-sm-red btn-copy-handle" data-handle="{{ h.handle }}">COPY</button>
-                    </div>
+    {% else %}
+    <div id="fullpage-view">
+        <div class="keychain-stage">
+            <img id="fullpage-img" src="{{ page.image_url }}" alt="{{ page.title }}">
+            <div id="hotspots-layer" class="hotspots-layer">
+                {% for h in page.hotspots %}
+                <div class="hotspot"
+                     style="left: {{ (h.x / 400.0) * 100 }}%;
+                            top: {{ (h.y / 600.0) * 100 }}%;
+                            width: {{ (h.width / 400.0) * 100 }}%;
+                            height: {{ (h.height / 600.0) * 100 }}%;
+                            transform: rotate({{ h.rotation }}rad);">
+                    <a href="{{ h.redirect_url }}"
+                       {% if h.platform == 'contact' %}data-contact-phone="{{ h.handle }}" data-contact-name="{{ page.owner_name or display_name }}"{% else %}target="_blank" rel="noopener noreferrer"{% endif %}
+                       class="hotspot-link"
+                       title="{% if h.platform == 'contact' %}Save {{ h.handle }} to Contacts{% else %}Open {{ h.label }} ({{ h.handle }}){% endif %}"></a>
+                    <button type="button"
+                            class="hotspot-copy"
+                            data-handle="{{ h.handle }}"
+                            title="Copy {{ h.handle }}"></button>
                 </div>
                 {% endfor %}
             </div>
-            {% else %}
-            <p class="empty-card">No social cards were added to this keychain yet.</p>
-            {% endif %}
         </div>
     </div>
     {% endif %}
@@ -408,6 +224,7 @@
                 fallbackCopy(text, showToast);
             }
         }
+
         function fallbackCopy(text, cb) {
             const ta = document.createElement('textarea');
             ta.value = text;
@@ -419,14 +236,121 @@
             document.body.removeChild(ta);
             cb();
         }
-        document.querySelectorAll('.hotspot-copy, .btn-copy-handle').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                copyText(btn.getAttribute('data-handle'));
+
+        function buildContactHref(phone, contactName, fallbackUrl) {
+            const rawPhone = String(phone || '').trim();
+            const cleanPhone = rawPhone.replace(/[^\d+]/g, '') || rawPhone;
+            const name = String(contactName || 'KeyChain Contact').trim() || 'KeyChain Contact';
+            const vcfPath = (fallbackUrl && fallbackUrl.startsWith('/api/contact.vcf'))
+                ? fallbackUrl
+                : `/api/contact.vcf?phone=${encodeURIComponent(rawPhone)}&name=${encodeURIComponent(name)}`;
+            const absVcf = new URL(vcfPath, window.location.origin).href;
+
+            if (/android/i.test(navigator.userAgent || '')) {
+                return `intent://#Intent;action=android.intent.action.INSERT;type=vnd.android.cursor.dir/contact;S.name=${encodeURIComponent(name)};S.phone=${encodeURIComponent(cleanPhone)};S.browser_fallback_url=${encodeURIComponent(absVcf)};end;`;
+            }
+            return vcfPath;
+        }
+
+        function upgradeContactLinks(root = document) {
+            root.querySelectorAll('a[data-contact-phone]').forEach(a => {
+                const phone = a.getAttribute('data-contact-phone');
+                const name = a.getAttribute('data-contact-name');
+                const fallback = a.getAttribute('href');
+                a.href = buildContactHref(phone, name, fallback);
+                a.removeAttribute('download');
+                a.removeAttribute('target');
             });
-        });
+        }
+        upgradeContactLinks();
+
+        function bindHotspotCopies(root = document) {
+            root.querySelectorAll('.hotspot-copy').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    copyText(btn.getAttribute('data-handle'));
+                });
+            });
+        }
+        bindHotspotCopies();
+
+        {% if mode == 'pending' %}
+        (function pollScanStatus() {
+            const scanId = {{ scan_id | tojson }};
+            const pendingEl = document.getElementById('pending-view');
+            const deniedEl = document.getElementById('denied-view');
+            const fullEl = document.getElementById('fullpage-view');
+            const imgEl = document.getElementById('fullpage-img');
+            const hotspotsEl = document.getElementById('hotspots-layer');
+
+            function renderApproved(page) {
+                imgEl.src = page.image_url;
+                imgEl.alt = page.title || 'KeyChain';
+
+                hotspotsEl.innerHTML = '';
+                (page.hotspots || []).forEach(h => {
+                    const hs = document.createElement('div');
+                    hs.className = 'hotspot';
+                    hs.style.left = `${(h.x / 400.0) * 100}%`;
+                    hs.style.top = `${(h.y / 600.0) * 100}%`;
+                    hs.style.width = `${(h.width / 400.0) * 100}%`;
+                    hs.style.height = `${(h.height / 600.0) * 100}%`;
+                    hs.style.transform = `rotate(${h.rotation || 0}rad)`;
+
+                    const a = document.createElement('a');
+                    if (h.platform === 'contact') {
+                        const contactName = page.owner_name || page.title || {{ display_name | default(username) | tojson }};
+                        a.href = buildContactHref(h.handle || '', contactName, h.redirect_url || '');
+                        a.title = `Save ${h.handle || ''} to Contacts`;
+                    } else {
+                        a.href = h.redirect_url || '#';
+                        a.target = '_blank';
+                        a.rel = 'noopener noreferrer';
+                        a.title = `Open ${h.label || 'Link'} (${h.handle || ''})`;
+                    }
+                    a.className = 'hotspot-link';
+
+                    const copyBtn = document.createElement('button');
+                    copyBtn.type = 'button';
+                    copyBtn.className = 'hotspot-copy';
+                    copyBtn.setAttribute('data-handle', h.handle || '');
+                    copyBtn.title = `Copy ${h.handle || ''}`;
+
+                    hs.appendChild(a);
+                    hs.appendChild(copyBtn);
+                    hotspotsEl.appendChild(hs);
+                });
+                bindHotspotCopies(hotspotsEl);
+
+                pendingEl.style.display = 'none';
+                fullEl.style.display = 'flex';
+            }
+
+            async function tick() {
+                try {
+                    const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}/status`, { cache: 'no-store' });
+                    if (!res.ok) {
+                        pendingEl.style.display = 'none';
+                        deniedEl.style.display = 'block';
+                        return;
+                    }
+                    const data = await res.json();
+                    if (data.status === 'approved' && data.page) {
+                        renderApproved(data.page);
+                        return;
+                    }
+                    if (data.status === 'denied') {
+                        pendingEl.style.display = 'none';
+                        deniedEl.style.display = 'block';
+                        return;
+                    }
+                } catch (e) {}
+                setTimeout(tick, 1000);
+            }
+            tick();
+        })();
+        {% endif %}
     </script>
 </body>
 </html>
-

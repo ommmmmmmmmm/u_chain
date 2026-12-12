@@ -1,30 +1,36 @@
 /*
- * KeyChain Studio - ESP32 + 0.96" / 1.3" I2C OLED QR Display Firmware
- * -------------------------------------------------------------------
- * Connects to KeyChain Studio in Chrome/Edge via USB (Web Serial @ 115200 baud),
- * receives your published KeyChain URL & label, persists them in ESP32 NVS flash
- * (so the QR stays saved even on battery power), and renders a scannable QR code
- * on a 128x64 OLED display.
+ * KeyChain Studio - ESP32 Inspired Dasai Mochi (8-Mood Feedback Engine) + QR OLED Firmware
+ * -----------------------------------------------------------------------------------------
+ * Features:
+ *   1. Idle Mode: High-FPS animated Dasai Mochi helmet inspired by your uploaded character
+ *      (custom headgear, visor shape, signature eyes, cheek emblem, floating aura particles).
+ *   2. Extensible 8-Mood Feedback Engine:
+ *        0=IDLE, 1=HAPPY, 2=LOVE, 3=EXCITED, 4=COOL, 5=SLEEPY, 6=SURPRISED, 7=FIRE
+ *      Call triggerMood(MOOD_LOVE, 3000) from any future sensor/event, or send SET_MOOD|<0..7>
+ *      over Serial to trigger live reactions!
+ *   3. Capacitive Touch Toggle (GPIO 4 / T0): Touch a wire/pad on GPIO 4 to switch cleanly
+ *      between Full-Screen Idle Dasai Mochi and QR Code + Mini Expressive Dasai Mochi!
+ *   4. Web Serial USB Sync (115200 baud): Receives SET_QR and SET_MOCHI and persists both
+ *      in ESP32 NVS flash (survives battery power-off).
+ *   5. Uses ESP32's built-in <qrcode.h> (NO external QR library needed!).
  *
- * Uses the ESP32 Arduino core's built-in QR generator (<qrcode.h>), so NO external
- * QR library is needed!
- *
- * Required Arduino Libraries (Install via Arduino IDE -> Library Manager):
+ * Required Arduino Libraries (Arduino IDE -> Library Manager):
  *   1. Adafruit GFX Library
  *   2. Adafruit SSD1306   (or Adafruit SH110X if using a 1.3" SH1106 OLED)
- *   (Wire.h, Preferences.h, and qrcode.h are built into the ESP32 Arduino core)
  *
- * Default I2C Wiring (ESP32 DevKit):
- *   OLED VCC -> 3V3
- *   OLED GND -> GND
- *   OLED SDA -> GPIO 21
- *   OLED SCL -> GPIO 22
+ * Default Wiring (ESP32 DevKit):
+ *   OLED VCC  -> 3V3
+ *   OLED GND  -> GND
+ *   OLED SDA  -> GPIO 21
+ *   OLED SCL  -> GPIO 22
+ *   TOUCH PAD -> GPIO 4 (Touch0: touch wire/pad to toggle Mochi <-> QR)
  */
 
 #include <Wire.h>
 #include <Preferences.h>
 #include <Adafruit_GFX.h>
 #include <qrcode.h> // Built-in ESP32 QR component (esp_qrcode_*)
+#include <math.h>
 
 // Set to 1 if your 1.3" OLED uses an SH1106 controller instead of SSD1306
 #define USE_SH1106 0
@@ -41,87 +47,478 @@
   Adafruit_SSD1306 display(128, 64, &Wire, -1);
 #endif
 
-#define OLED_I2C_ADDR 0x3C
-#define OLED_SDA_PIN  21
-#define OLED_SCL_PIN  22
-// Lower contrast (0x30-0x60) reduces glare & prevents fast camera shutter flicker
-#define OLED_CONTRAST 0x45
+#define OLED_I2C_ADDR  0x3C
+#define OLED_SDA_PIN   21
+#define OLED_SCL_PIN   22
+#define TOUCH_PIN      4     // ESP32 Capacitive Touch T0 (GPIO 4)
+#define OLED_CONTRAST  0x45  // Anti-flicker camera contrast
 
 Preferences prefs;
+
+enum ScreenMode {
+  MODE_MOCHI = 0,
+  MODE_QR    = 1
+};
+
+enum MochiMood : uint8_t {
+  MOOD_IDLE      = 0,
+  MOOD_HAPPY     = 1,
+  MOOD_LOVE      = 2,
+  MOOD_EXCITED   = 3,
+  MOOD_COOL      = 4,
+  MOOD_SLEEPY    = 5,
+  MOOD_SURPRISED = 6,
+  MOOD_FIRE      = 7
+};
+
+struct DasaiMochiSpec {
+  String name;
+  uint8_t topStyle;    // 0=Fin, 1=Cat, 2=Bunny, 3=Bear, 4=Horns, 5=Antenna, 6=Halo, 7=Crown
+  uint8_t visorStyle;  // 0=Classic JDM, 1=Cyber, 2=Kawaii Wide, 3=Mecha
+  uint8_t eyeStyle;    // 0=Kawaii, 1=Cyber, 2=Sharp, 3=Starlight, 4=Dreamy, 5=Pixel
+  uint8_t emblem;      // 0=Blush, 1=Stripe, 2=Scanline, 3=Whiskers, 4=Bolt, 5=Star
+  uint8_t aura;        // 0=Sparkles, 1=Hearts, 2=Lightning, 3=Notes, 4=Stars, 5=Flames
+  uint16_t seed;
+};
+
+DasaiMochiSpec mochi = { "MOCHI", 1, 0, 0, 0, 0, 0x7A3F };
 
 String currentUrl   = "http://192.168.1.100:5000";
 String currentLabel = "@keychain";
 String serialBuffer = "";
 
-void onQrGenerated(esp_qrcode_handle_t qrcode) {
+ScreenMode screenMode = MODE_MOCHI;
+
+// Extensible Feedback / Emotion state
+MochiMood forcedMood = MOOD_IDLE;
+unsigned long moodExpiresAtMs = 0; // 0 = indefinite while forcedMood != MOOD_IDLE
+
+// Cached QR matrix (up to Version 10 = 57x57)
+uint8_t qrBits[420];
+int cachedQrSize = 0;
+bool qrValid = false;
+
+// Touch auto-calibration & animation timer
+uint32_t touchBaseline = 0;
+bool touchAvailable = false;
+bool wasTouched = false;
+unsigned long lastTouchToggleMs = 0;
+unsigned long lastFrameMs = 0;
+
+void oledSendCommand(uint8_t cmd, uint8_t val) {
+  Wire.beginTransmission(OLED_I2C_ADDR);
+  Wire.write(0x00);
+  Wire.write(cmd);
+  Wire.write(val);
+  Wire.endTransmission();
+}
+
+void applyAntiFlickerSettings(uint8_t contrast) {
+  oledSendCommand(0xD5, 0xF0);     // Maximize OLED refresh oscillator
+  oledSendCommand(0x81, contrast); // Lower contrast to prevent camera scan bands
+}
+
+// Public feedback trigger hook (call from future sensors, BLE, buttons, webhooks!)
+void triggerMood(MochiMood mood, unsigned long durationMs = 2500) {
+  forcedMood = mood;
+  moodExpiresAtMs = (durationMs > 0 && mood != MOOD_IDLE) ? (millis() + durationMs) : 0;
+  lastFrameMs = 0;
+}
+
+MochiMood getEffectiveMood(float t) {
+  if (forcedMood != MOOD_IDLE) {
+    if (moodExpiresAtMs == 0 || millis() < moodExpiresAtMs) {
+      return forcedMood;
+    }
+    forcedMood = MOOD_IDLE;
+    moodExpiresAtMs = 0;
+  }
+  // Natural charming Dasai Mochi idle mood rotation
+  int phase = ((int)((t + (mochi.seed % 13)) / 4.0f)) % 8;
+  if (phase == 3) return MOOD_HAPPY;
+  if (phase == 6) return (mochi.aura == 1) ? MOOD_LOVE : MOOD_EXCITED;
+  return MOOD_IDLE;
+}
+
+// ========================================================
+// QR CODE CACHING
+// ========================================================
+
+void cacheQrCallback(esp_qrcode_handle_t qrcode) {
+  cachedQrSize = esp_qrcode_get_size(qrcode);
+  memset(qrBits, 0, sizeof(qrBits));
+  if (cachedQrSize <= 0 || cachedQrSize > 57) {
+    qrValid = false;
+    return;
+  }
+  for (int y = 0; y < cachedQrSize; y++) {
+    for (int x = 0; x < cachedQrSize; x++) {
+      if (esp_qrcode_get_module(qrcode, x, y)) {
+        int idx = y * cachedQrSize + x;
+        qrBits[idx >> 3] |= (1 << (idx & 7));
+      }
+    }
+  }
+  qrValid = true;
+}
+
+bool getCachedQrModule(int x, int y) {
+  int idx = y * cachedQrSize + x;
+  return (qrBits[idx >> 3] & (1 << (idx & 7))) != 0;
+}
+
+void rebuildCachedQR(const String& url) {
+  qrValid = false;
+  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+  cfg.display_func = cacheQrCallback;
+  cfg.max_qrcode_version = 10;
+  cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+  esp_qrcode_generate(&cfg, url.c_str());
+}
+
+// ========================================================
+// DASAI MOCHI PROCEDURAL OLED RENDERER (Full & Mini)
+// ========================================================
+
+void drawAuraParticle(int px0, int py0, uint8_t type) {
+  if (type == 0) { // Sparkle +
+    display.drawLine(px0 - 2, py0, px0 + 2, py0, OLED_COLOR_WHITE);
+    display.drawLine(px0, py0 - 2, px0, py0 + 2, OLED_COLOR_WHITE);
+  } else if (type == 1) { // Heart
+    display.drawPixel(px0 - 1, py0 - 1, OLED_COLOR_WHITE);
+    display.drawPixel(px0 + 1, py0 - 1, OLED_COLOR_WHITE);
+    display.fillRect(px0 - 2, py0, 5, 1, OLED_COLOR_WHITE);
+    display.fillRect(px0 - 1, py0 + 1, 3, 1, OLED_COLOR_WHITE);
+    display.drawPixel(px0, py0 + 2, OLED_COLOR_WHITE);
+  } else if (type == 2) { // Lightning bolt
+    display.drawLine(px0 + 1, py0 - 3, px0 - 1, py0, OLED_COLOR_WHITE);
+    display.drawLine(px0 - 1, py0, px0 + 1, py0, OLED_COLOR_WHITE);
+    display.drawLine(px0 + 1, py0, px0 - 1, py0 + 3, OLED_COLOR_WHITE);
+  } else if (type == 3) { // Music note
+    display.drawLine(px0, py0 - 3, px0, py0 + 2, OLED_COLOR_WHITE);
+    display.drawLine(px0, py0 - 3, px0 + 3, py0 - 2, OLED_COLOR_WHITE);
+    display.fillRect(px0 - 2, py0 + 1, 2, 2, OLED_COLOR_WHITE);
+  } else if (type == 4) { // Star
+    display.drawPixel(px0, py0 - 2, OLED_COLOR_WHITE);
+    display.drawPixel(px0, py0 + 2, OLED_COLOR_WHITE);
+    display.drawPixel(px0 - 2, py0, OLED_COLOR_WHITE);
+    display.drawPixel(px0 + 2, py0, OLED_COLOR_WHITE);
+    display.drawPixel(px0, py0, OLED_COLOR_WHITE);
+  } else { // Drift flame
+    display.drawTriangle(px0, py0 - 3, px0 - 2, py0 + 2, px0 + 2, py0 + 2, OLED_COLOR_WHITE);
+  }
+}
+
+void drawVisorEye(int ex, int eyeY, int cx, bool isRight, bool mini, bool isBlink, MochiMood mood) {
+  if (isBlink || mood == MOOD_SLEEPY) {
+    display.fillRect(ex - (mini ? 2 : 5), eyeY + (mood == MOOD_SLEEPY ? 1 : 0), mini ? 5 : 10, 2, OLED_COLOR_WHITE);
+    return;
+  }
+  if (mood == MOOD_HAPPY) {
+    int w = mini ? 3 : 6;
+    display.drawLine(ex - w, eyeY + 1, ex, eyeY - 3, OLED_COLOR_WHITE);
+    display.drawLine(ex, eyeY - 3, ex + w, eyeY + 1, OLED_COLOR_WHITE);
+    return;
+  }
+  if (mood == MOOD_LOVE) {
+    display.drawPixel(ex - 1, eyeY - 2, OLED_COLOR_WHITE);
+    display.drawPixel(ex + 1, eyeY - 2, OLED_COLOR_WHITE);
+    display.fillRect(ex - 2, eyeY - 1, 5, 2, OLED_COLOR_WHITE);
+    display.fillRect(ex - 1, eyeY + 1, 3, 1, OLED_COLOR_WHITE);
+    display.drawPixel(ex, eyeY + 2, OLED_COLOR_WHITE);
+    return;
+  }
+  if (mood == MOOD_EXCITED) {
+    int s = mini ? 3 : 5;
+    display.drawLine(ex - s, eyeY, ex + s, eyeY, OLED_COLOR_WHITE);
+    display.drawLine(ex, eyeY - s, ex, eyeY + s, OLED_COLOR_WHITE);
+    return;
+  }
+  if (mood == MOOD_COOL) {
+    if (!isRight) {
+      display.fillRoundRect(cx - (mini ? 11 : 20), eyeY - 2, mini ? 22 : 40, mini ? 5 : 7, 2, OLED_COLOR_WHITE);
+    }
+    return;
+  }
+  if (mood == MOOD_SURPRISED) {
+    display.drawCircle(ex, eyeY, mini ? 3 : 5, OLED_COLOR_WHITE);
+    return;
+  }
+  if (mood == MOOD_FIRE) {
+    int w = mini ? 3 : 6;
+    if (!isRight) {
+      display.drawLine(ex - w, eyeY - 3, ex + w, eyeY, OLED_COLOR_WHITE);
+      display.fillRect(ex - w + 1, eyeY, w * 2 - 1, 2, OLED_COLOR_WHITE);
+    } else {
+      display.drawLine(ex - w, eyeY, ex + w, eyeY - 3, OLED_COLOR_WHITE);
+      display.fillRect(ex - w, eyeY, w * 2 - 1, 2, OLED_COLOR_WHITE);
+    }
+    return;
+  }
+
+  // Signature Idle Eye Style (0..5)
+  switch (mochi.eyeStyle) {
+    case 0: // Kawaii Sparkle
+      display.fillCircle(ex, eyeY, mini ? 3 : 5, OLED_COLOR_WHITE);
+      display.drawPixel(ex - 1, eyeY - 1, OLED_COLOR_BLACK);
+      if (!mini) display.fillRect(ex - 2, eyeY - 2, 2, 2, OLED_COLOR_BLACK);
+      break;
+    case 1: // Cyber Neon Bars
+      display.fillRoundRect(ex - (mini ? 3 : 6), eyeY - 2, mini ? 6 : 12, mini ? 4 : 5, 1, OLED_COLOR_WHITE);
+      break;
+    case 2: // Sharp Anime
+      display.fillRect(ex - (mini ? 3 : 5), eyeY - 1, mini ? 6 : 10, mini ? 3 : 4, OLED_COLOR_WHITE);
+      break;
+    case 3: { // Starlight
+      int s = mini ? 3 : 4;
+      display.drawLine(ex - s, eyeY, ex + s, eyeY, OLED_COLOR_WHITE);
+      display.drawLine(ex, eyeY - s, ex, eyeY + s, OLED_COLOR_WHITE);
+      break;
+    }
+    case 4: // Cozy Dreamy Oval
+      display.fillRoundRect(ex - (mini ? 2 : 3), eyeY - (mini ? 3 : 5), mini ? 4 : 6, mini ? 6 : 10, 2, OLED_COLOR_WHITE);
+      break;
+    default: // Pixel Retro
+      display.fillRect(ex - (mini ? 2 : 4), eyeY - (mini ? 2 : 4), mini ? 4 : 8, mini ? 4 : 8, OLED_COLOR_WHITE);
+      break;
+  }
+}
+
+void drawDasaiMochi(int cx, int cy, bool mini) {
+  float t = millis() / 1000.0f;
+  MochiMood mood = getEffectiveMood(t);
+  bool fast = (mood == MOOD_EXCITED || mood == MOOD_FIRE);
+  int dy = (int)roundf(sinf(t * (fast ? 8.5f : 3.2f)) * (fast ? 2.6f : 1.6f));
+  int y = cy + dy;
+
+  int bw = mini ? 36 : 64;
+  int bh = mini ? 26 : 42;
+  int left = cx - bw / 2;
+  int top = y - bh / 2;
+
+  // 1. Top Headgear (0..7)
+  if (mochi.topStyle == 0) { // Racing Fin
+    display.fillRect(cx - (mini ? 2 : 3), top - (mini ? 4 : 6), mini ? 4 : 6, mini ? 4 : 6, OLED_COLOR_WHITE);
+  } else if (mochi.topStyle == 1) { // Cat Ears
+    int s = mini ? 7 : 12;
+    display.drawTriangle(left + 4, top + 2, left + 4 + s, top + 1, left + 3, top - s + 2, OLED_COLOR_WHITE);
+    display.drawTriangle(left + bw - 5, top + 2, left + bw - 5 - s, top + 1, left + bw - 4, top - s + 2, OLED_COLOR_WHITE);
+  } else if (mochi.topStyle == 2) { // Bunny Ears
+    int ew = mini ? 5 : 8, eh = mini ? 9 : 14;
+    display.drawRoundRect(left + (mini ? 6 : 12), top - eh + 3, ew, eh, 2, OLED_COLOR_WHITE);
+    display.drawRoundRect(left + bw - (mini ? 11 : 20), top - eh + 3, ew, eh, 2, OLED_COLOR_WHITE);
+  } else if (mochi.topStyle == 3) { // Bear Ears
+    int r = mini ? 4 : 7;
+    display.drawCircle(left + (mini ? 6 : 10), top + 1, r, OLED_COLOR_WHITE);
+    display.drawCircle(left + bw - (mini ? 7 : 11), top + 1, r, OLED_COLOR_WHITE);
+  } else if (mochi.topStyle == 4) { // Devil Horns
+    int h = mini ? 7 : 11;
+    display.drawTriangle(left + 6, top + 1, left + 12, top + 1, left + 2, top - h, OLED_COLOR_WHITE);
+    display.drawTriangle(left + bw - 7, top + 1, left + bw - 13, top + 1, left + bw - 3, top - h, OLED_COLOR_WHITE);
+  } else if (mochi.topStyle == 5) { // Cyber Antenna
+    int ah = mini ? 6 : 10;
+    display.drawLine(cx, top, cx, top - ah, OLED_COLOR_WHITE);
+    display.fillCircle(cx, top - ah - 2, mini ? 2 : 3, OLED_COLOR_WHITE);
+  } else if (mochi.topStyle == 6) { // Angel Halo
+    int hw = mini ? 14 : 26;
+    display.drawRoundRect(cx - hw / 2, top - (mini ? 6 : 9), hw, mini ? 3 : 4, 2, OLED_COLOR_WHITE);
+  } else { // Royal Crown
+    int cw = mini ? 10 : 18;
+    display.drawLine(cx - cw / 2, top, cx - cw / 2, top - (mini ? 5 : 7), OLED_COLOR_WHITE);
+    display.drawLine(cx - cw / 2, top - (mini ? 5 : 7), cx - cw / 4, top - 2, OLED_COLOR_WHITE);
+    display.drawLine(cx - cw / 4, top - 2, cx, top - (mini ? 6 : 8), OLED_COLOR_WHITE);
+    display.drawLine(cx, top - (mini ? 6 : 8), cx + cw / 4, top - 2, OLED_COLOR_WHITE);
+    display.drawLine(cx + cw / 4, top - 2, cx + cw / 2, top - (mini ? 5 : 7), OLED_COLOR_WHITE);
+    display.drawLine(cx + cw / 2, top - (mini ? 5 : 7), cx + cw / 2, top, OLED_COLOR_WHITE);
+  }
+
+  // 2. Sculpted Dasai Helmet Outer Shell + Side Ear-Pods + Recessed Visor Frame
+  display.drawRoundRect(left, top, bw, bh, mini ? 8 : 13, OLED_COLOR_WHITE);
+  display.fillRect(left - 2, y - (mini ? 4 : 7), 2, mini ? 8 : 14, OLED_COLOR_WHITE);
+  display.fillRect(left + bw, y - (mini ? 4 : 7), 2, mini ? 8 : 14, OLED_COLOR_WHITE);
+
+  int vRad = (mochi.visorStyle == 1) ? (mini ? 2 : 4) : (mini ? 6 : 10);
+  display.drawRoundRect(left + (mini ? 4 : 6), top + (mini ? 4 : 6), bw - (mini ? 8 : 12), bh - (mini ? 8 : 12), vRad, OLED_COLOR_WHITE);
+
+  // 3. Visor Eyes + Mouth + Emblem
+  bool isBlink = (mood == MOOD_IDLE) && (fmodf(t, 3.8f) > 3.60f);
+  int lookX = (mood == MOOD_IDLE) ? (int)roundf(sinf(t * 0.9f) * (mini ? 1.0f : 2.0f)) : 0;
+  int eyeOff = mini ? 7 : 13;
+  int eyeY = y - (mini ? 1 : 2);
+  int lx = cx - eyeOff + lookX;
+  int rx = cx + eyeOff + lookX;
+
+  drawVisorEye(lx, eyeY, cx, false, mini, isBlink, mood);
+  drawVisorEye(rx, eyeY, cx, true, mini, isBlink, mood);
+
+  // Mouth
+  int my = y + (mini ? 5 : 9);
+  if (mood == MOOD_EXCITED || mood == MOOD_SURPRISED) {
+    display.drawCircle(cx, my, mini ? 2 : 3, OLED_COLOR_WHITE);
+  } else if (mood == MOOD_HAPPY) {
+    int mw = mini ? 4 : 7;
+    display.drawLine(cx - mw, my - 1, cx, my + 2, OLED_COLOR_WHITE);
+    display.drawLine(cx, my + 2, cx + mw, my - 1, OLED_COLOR_WHITE);
+  } else if (mood == MOOD_COOL) {
+    display.drawLine(cx - 3, my + 1, cx + 4, my - 1, OLED_COLOR_WHITE);
+  } else {
+    display.drawLine(cx - 3, my, cx, my + 2, OLED_COLOR_WHITE);
+    display.drawLine(cx, my + 2, cx + 3, my, OLED_COLOR_WHITE);
+  }
+
+  // Cheek Blush / Whiskers Emblem
+  if (!mini && (mochi.emblem == 0 || mood == MOOD_LOVE || mood == MOOD_HAPPY)) {
+    display.drawLine(lx - 4, eyeY + 7, lx - 1, eyeY + 7, OLED_COLOR_WHITE);
+    display.drawLine(rx + 1, eyeY + 7, rx + 4, eyeY + 7, OLED_COLOR_WHITE);
+  } else if (!mini && mochi.emblem == 3) {
+    display.drawLine(lx - 8, eyeY + 5, lx - 4, eyeY + 6, OLED_COLOR_WHITE);
+    display.drawLine(rx + 4, eyeY + 6, rx + 8, eyeY + 5, OLED_COLOR_WHITE);
+  }
+
+  // 4. Floating Aura Particles
+  int fy = (int)roundf(sinf(t * 3.5f) * 3.0f);
+  if (!mini) {
+    drawAuraParticle(left - 11, top + 9 + fy, mochi.aura);
+    drawAuraParticle(left + bw + 11, top + 13 - fy, mochi.aura);
+  }
+}
+
+void renderIdleMochiScreen() {
+  display.clearDisplay();
+  drawDasaiMochi(64, 31, false);
+
+  display.setTextSize(1);
+  display.setTextColor(OLED_COLOR_WHITE);
+  display.setTextWrap(false);
+  display.setCursor(2, 56);
+  display.print(mochi.name.substring(0, 9));
+  display.setCursor(92, 56);
+  display.print("QR:TAP");
+  display.display();
+}
+
+void renderQrWithMochiScreen() {
   display.clearDisplay();
 
-  int qrSize = esp_qrcode_get_size(qrcode);
-  // Scale 2x for <= 30 modules (e.g. V1-V3: 29*2 = 58px + 6px quiet zone = 64px)
-  // Scale 1x for larger URLs (V4-V10: 33..57px)
-  const int scale = (qrSize <= 30) ? 2 : 1;
-  const int qrPx  = qrSize * scale;
+  // Left half (0..63): Mini Expressive Dasai Mochi + label
+  drawDasaiMochi(30, 27, true);
+  display.setTextSize(1);
+  display.setTextColor(OLED_COLOR_WHITE);
+  display.setTextWrap(false);
+  String caption = currentLabel.length() > 0 ? currentLabel : mochi.name;
+  if (caption.length() > 10) caption = caption.substring(0, 10);
+  display.setCursor(2, 55);
+  display.print(caption);
+
+  // Right half (64..127): Crisp cached QR code
+  if (!qrValid) {
+    display.setCursor(68, 28);
+    display.print("QR ERR");
+    display.display();
+    return;
+  }
+
+  const int scale = (cachedQrSize <= 30) ? 2 : 1;
+  const int qrPx  = cachedQrSize * scale;
   const int quiet = 3;
   const int boxPx = qrPx + quiet * 2;
   const int startX = max(64, 128 - boxPx);
   const int startY = max(0, (64 - boxPx) / 2);
 
-  // White quiet-zone background so phone cameras lock onto the QR reliably
   display.fillRect(startX, startY, boxPx, boxPx, OLED_COLOR_WHITE);
-
-  // Draw black QR modules inside the white box
-  for (int y = 0; y < qrSize; y++) {
-    for (int x = 0; x < qrSize; x++) {
-      if (esp_qrcode_get_module(qrcode, x, y)) {
-        display.fillRect(
-          startX + quiet + x * scale,
-          startY + quiet + y * scale,
-          scale,
-          scale,
-          OLED_COLOR_BLACK
-        );
+  for (int y = 0; y < cachedQrSize; y++) {
+    for (int x = 0; x < cachedQrSize; x++) {
+      if (getCachedQrModule(x, y)) {
+        display.fillRect(startX + quiet + x * scale, startY + quiet + y * scale, scale, scale, OLED_COLOR_BLACK);
       }
     }
   }
 
-  // Left-side text panel (0..62 px)
-  display.setTextColor(OLED_COLOR_WHITE);
-  display.setTextWrap(false);
-
-  display.setTextSize(1);
-  display.setCursor(2, 6);
-  display.println("KEYCHAIN");
-  display.drawFastHLine(2, 16, 56, OLED_COLOR_WHITE);
-
-  // Show user label (trimmed cleanly to fit left half)
-  String shortLabel = currentLabel;
-  if (shortLabel.length() > 10) {
-    shortLabel = shortLabel.substring(0, 10);
-  }
-  display.setCursor(2, 26);
-  display.println(shortLabel);
-
-  display.setCursor(2, 50);
-  display.println("SCAN QR ->");
-
   display.display();
 }
 
-void drawKeychainQR(const String& url) {
-  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
-  cfg.display_func = onQrGenerated;
-  cfg.max_qrcode_version = 10;
-  cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+// ========================================================
+// CAPACITIVE TOUCH AUTO-CALIBRATION & TOGGLE
+// ========================================================
 
-  esp_err_t err = esp_qrcode_generate(&cfg, url.c_str());
-  if (err != ESP_OK) {
-    display.clearDisplay();
-    display.setTextSize(1);
-    display.setTextColor(OLED_COLOR_WHITE);
-    display.setCursor(4, 24);
-    display.println("QR ERROR: URL LONG");
-    display.display();
+void calibrateTouch() {
+#if defined(SOC_TOUCH_SENSOR_NUM) && (SOC_TOUCH_SENSOR_NUM > 0)
+  uint32_t sum = 0;
+  for (int i = 0; i < 12; i++) {
+    sum += touchRead(TOUCH_PIN);
+    delay(15);
   }
+  touchBaseline = sum / 12;
+  touchAvailable = (touchBaseline > 5);
+#else
+  pinMode(TOUCH_PIN, INPUT_PULLUP);
+  touchAvailable = false;
+#endif
+}
+
+bool isTouchActive() {
+#if defined(SOC_TOUCH_SENSOR_NUM) && (SOC_TOUCH_SENSOR_NUM > 0)
+  if (!touchAvailable) return false;
+  uint32_t val = touchRead(TOUCH_PIN);
+  return (val < (touchBaseline * 70UL) / 100UL) || (val > (touchBaseline * 130UL) / 100UL);
+#else
+  return digitalRead(TOUCH_PIN) == LOW;
+#endif
+}
+
+void checkTouchToggle() {
+  bool touched = isTouchActive();
+  unsigned long now = millis();
+  if (touched && !wasTouched && (now - lastTouchToggleMs > 350)) {
+    lastTouchToggleMs = now;
+    triggerMood(MOOD_EXCITED, 1200);
+    screenMode = (screenMode == MODE_MOCHI) ? MODE_QR : MODE_MOCHI;
+    lastFrameMs = 0;
+    Serial.print("MODE|");
+    Serial.println(screenMode == MODE_QR ? "QR" : "MOCHI");
+  }
+  wasTouched = touched;
+}
+
+// ========================================================
+// NVS PERSISTENCE & SERIAL PROTOCOL
+// ========================================================
+
+void saveMochiToPrefs() {
+  prefs.begin("keychain", false);
+  prefs.putString("m_name", mochi.name);
+  prefs.putUChar("m_top", mochi.topStyle);
+  prefs.putUChar("m_vis", mochi.visorStyle);
+  prefs.putUChar("m_eye", mochi.eyeStyle);
+  prefs.putUChar("m_emb", mochi.emblem);
+  prefs.putUChar("m_aur", mochi.aura);
+  prefs.putUShort("m_seed", mochi.seed);
+  prefs.end();
+}
+
+void loadFromPrefs() {
+  prefs.begin("keychain", true);
+  currentUrl       = prefs.getString("url", currentUrl);
+  currentLabel     = prefs.getString("label", currentLabel);
+  mochi.name       = prefs.getString("m_name", mochi.name);
+  mochi.topStyle   = prefs.getUChar("m_top", mochi.topStyle) % 8;
+  mochi.visorStyle = prefs.getUChar("m_vis", mochi.visorStyle) % 4;
+  mochi.eyeStyle   = prefs.getUChar("m_eye", mochi.eyeStyle) % 6;
+  mochi.emblem     = prefs.getUChar("m_emb", mochi.emblem) % 6;
+  mochi.aura       = prefs.getUChar("m_aur", mochi.aura) % 6;
+  mochi.seed       = prefs.getUShort("m_seed", mochi.seed);
+  prefs.end();
+}
+
+String getPipeField(const String& s, int index) {
+  int start = 0;
+  for (int i = 0; i < index; i++) {
+    int pos = s.indexOf('|', start);
+    if (pos < 0) return "";
+    start = pos + 1;
+  }
+  int end = s.indexOf('|', start);
+  return (end < 0) ? s.substring(start) : s.substring(start, end);
 }
 
 void handleSerialCommand(String cmd) {
@@ -130,13 +527,35 @@ void handleSerialCommand(String cmd) {
 
   if (cmd == "PING") {
     Serial.print("PONG|");
-    Serial.println(currentUrl);
+    Serial.print(currentUrl);
+    Serial.print("|");
+    Serial.println(mochi.name);
     return;
   }
 
   if (cmd == "GET_URL") {
     Serial.print("URL|");
     Serial.println(currentUrl);
+    return;
+  }
+
+  if (cmd.startsWith("SET_MODE|")) {
+    String m = cmd.substring(9);
+    m.trim();
+    screenMode = (m.equalsIgnoreCase("QR")) ? MODE_QR : MODE_MOCHI;
+    lastFrameMs = 0;
+    Serial.print("OK|MODE:");
+    Serial.println(screenMode == MODE_QR ? "QR" : "MOCHI");
+    return;
+  }
+
+  if (cmd.startsWith("SET_MOOD|")) {
+    int mId = cmd.substring(9).toInt();
+    if (mId < 0 || mId > 7) mId = 0;
+    // 0 returns to natural idle; 1..7 holds feedback mood cleanly for 6s
+    triggerMood((MochiMood)mId, mId == 0 ? 0 : 6000);
+    Serial.print("OK|MOOD:");
+    Serial.println(mId);
     return;
   }
 
@@ -164,31 +583,42 @@ void handleSerialCommand(String cmd) {
     prefs.putString("label", currentLabel);
     prefs.end();
 
-    drawKeychainQR(currentUrl);
+    rebuildCachedQR(currentUrl);
+    screenMode = MODE_QR;
+    lastFrameMs = 0;
 
     Serial.print("OK|");
     Serial.println(currentUrl);
     return;
   }
 
+  if (cmd.startsWith("SET_MOCHI|")) {
+    // Format: SET_MOCHI|name|top|visor|eyes|emblem|aura|seed
+    String name = getPipeField(cmd, 1);
+    name.trim();
+    if (name.length() == 0) name = "MOCHI";
+    if (name.length() > 12) name = name.substring(0, 12);
+
+    mochi.name       = name;
+    mochi.topStyle   = (uint8_t)(getPipeField(cmd, 2).toInt() % 8);
+    mochi.visorStyle = (uint8_t)(getPipeField(cmd, 3).toInt() % 4);
+    mochi.eyeStyle   = (uint8_t)(getPipeField(cmd, 4).toInt() % 6);
+    mochi.emblem     = (uint8_t)(getPipeField(cmd, 5).toInt() % 6);
+    mochi.aura       = (uint8_t)(getPipeField(cmd, 6).toInt() % 6);
+    String seedHex   = getPipeField(cmd, 7);
+    mochi.seed       = (uint16_t)strtoul(seedHex.c_str(), nullptr, 16);
+
+    saveMochiToPrefs();
+    triggerMood(MOOD_HAPPY, 2200);
+    lastFrameMs = 0;
+
+    Serial.print("OK|MOCHI:");
+    Serial.println(mochi.name);
+    return;
+  }
+
   Serial.print("ERR|Unknown command: ");
   Serial.println(cmd);
-}
-
-void oledSendCommand(uint8_t cmd, uint8_t val) {
-  Wire.beginTransmission(OLED_I2C_ADDR);
-  Wire.write(0x00); // Command stream
-  Wire.write(cmd);
-  Wire.write(val);
-  Wire.endTransmission();
-}
-
-void applyAntiFlickerSettings(uint8_t contrast) {
-  // 0xD5: Maximize internal oscillator frequency (0xF) with divide ratio 1 (0x0)
-  // Speeds up OLED panel multiplexing to reduce rolling-shutter bars on phone cameras
-  oledSendCommand(0xD5, 0xF0);
-  // 0x81: Lower contrast to prevent white pixel bloom and force a longer camera exposure
-  oledSendCommand(0x81, contrast);
 }
 
 void setup() {
@@ -208,17 +638,17 @@ void setup() {
 #endif
 
   applyAntiFlickerSettings(OLED_CONTRAST);
+  calibrateTouch();
+  loadFromPrefs();
+  rebuildCachedQR(currentUrl);
 
-  prefs.begin("keychain", true);
-  currentUrl   = prefs.getString("url", currentUrl);
-  currentLabel = prefs.getString("label", currentLabel);
-  prefs.end();
+  renderIdleMochiScreen();
 
-  drawKeychainQR(currentUrl);
-
-  delay(200);
+  delay(150);
   Serial.print("READY|");
-  Serial.println(currentUrl);
+  Serial.print(currentUrl);
+  Serial.print("|");
+  Serial.println(mochi.name);
 }
 
 void loop() {
@@ -231,6 +661,19 @@ void loop() {
       if (serialBuffer.length() < 260) {
         serialBuffer += c;
       }
+    }
+  }
+
+  checkTouchToggle();
+
+  unsigned long now = millis();
+  unsigned long interval = (screenMode == MODE_MOCHI) ? 55UL : 220UL;
+  if (lastFrameMs == 0 || (now - lastFrameMs >= interval)) {
+    lastFrameMs = now;
+    if (screenMode == MODE_MOCHI) {
+      renderIdleMochiScreen();
+    } else {
+      renderQrWithMochiScreen();
     }
   }
 }

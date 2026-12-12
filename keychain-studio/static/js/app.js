@@ -4,6 +4,7 @@ const SOCIAL_PRESETS = {
     instagram: { name: 'INSTAGRAM', handle: '@aryxn.__', color: '#ff2d87' },
     discord: { name: 'DISCORD', handle: 'aryxn_07', color: '#5865f2' },
     whatsapp: { name: 'WHATSAPP', handle: '+91 98765 43210', color: '#00e676' },
+    contact: { name: 'SAVE CONTACT', shortName: 'CONTACT', handle: '+91 98765 43210', color: '#10b981' },
     linkedin: { name: 'LINKEDIN', handle: 'linkedin.com/in/aryxn', color: '#0095ff' },
     snapchat: { name: 'SNAPCHAT', handle: 'aryxn_here', color: '#ffd600' },
     email: { name: 'EMAIL', handle: 'aryan@example.com', color: '#ff3b30' },
@@ -46,12 +47,25 @@ class AppController {
         this.history = [];
         this.historyIndex = -1;
 
-        // Auth, Published Page & ESP32 Sync State
+        // Auth, Dual-Profile Published Pages & Live Scan Gate State
         this.currentUser = null;
-        this.publishedPage = null;
+        this.activeProfileMode = 'personal'; // 'personal' | 'professional'
+        this.publishedPages = { personal: null, professional: null };
+        this.draftLayersByMode = { personal: null, professional: null };
         this.authMode = 'login';
         this.pendingActionAfterAuth = null;
         this.esp32 = null;
+        this.scanPollTimer = null;
+        this.activeScanId = null;
+        this.handledScanIds = new Set();
+
+        // Character Image-to-Mochi Forge State
+        this.companionMochi = null;
+        this.mochiDraft = null;
+        this.mochiSourceDataUrl = null;
+        this.mochiPreviewMode = 'idle'; // 'idle' | 'qr'
+        this.mochiPreviewTimer = null;
+        this.mochiWebGLStage = null;
         
         this.init();
     }
@@ -63,6 +77,7 @@ class AppController {
         this.setupStudioView();
         this.setupCanvasEvents();
         this.setupAuthAndPublish();
+        this.setupMochiQuiz();
         if (window.ESP32SyncController) {
             this.esp32 = new window.ESP32SyncController(this);
         }
@@ -494,7 +509,7 @@ class AppController {
             if (modalHandle) {
                 if (key === 'youtube') {
                     modalHandle.placeholder = 'e.g. Channel Name or @youtube_handle';
-                } else if (key === 'whatsapp') {
+                } else if (key === 'whatsapp' || key === 'contact') {
                     modalHandle.placeholder = 'e.g. +91 98765 43210';
                 } else if (key === 'email') {
                     modalHandle.placeholder = 'e.g. name@example.com';
@@ -549,9 +564,9 @@ class AppController {
                 
                 btn.innerHTML = `
                     <div style="width: 22px; height: 22px; border-radius: 0; background: ${preset.color}; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: bold; font-size: 12px; font-family: 'Anton', Impact, sans-serif; border: 1px solid #000;">
-                        ${preset.name.charAt(0)}
+                        ${(preset.shortName || preset.name).charAt(0)}
                     </div>
-                    <span style="font-size: 11px; color: #eee; font-family: 'Anton', Impact, sans-serif; letter-spacing: 0.5px;">${preset.name.split(' ')[0]}</span>
+                    <span style="font-size: 11px; color: #eee; font-family: 'Anton', Impact, sans-serif; letter-spacing: 0.5px;">${preset.shortName || preset.name.split(' ')[0]}</span>
                 `;
 
                 btn.onclick = (e) => {
@@ -961,6 +976,79 @@ class AppController {
         const btnPublishModal = document.getElementById('btn-modal-publish-page');
         if (btnPublishSidebar) btnPublishSidebar.onclick = () => this.publishCurrentPage();
         if (btnPublishModal) btnPublishModal.onclick = () => this.publishCurrentPage();
+
+        // Personal / Professional Profile Mode Switchers
+        document.querySelectorAll('[data-profile-mode]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const mode = btn.getAttribute('data-profile-mode');
+                this.switchProfileMode(mode);
+            });
+        });
+
+        // Live QR Scan Alert Popup Action Buttons
+        const btnPro = document.getElementById('btn-scan-share-professional');
+        const btnPers = document.getElementById('btn-scan-share-personal');
+        const btnDeny = document.getElementById('btn-scan-deny');
+        if (btnPro) btnPro.onclick = () => this.respondToScan('professional');
+        if (btnPers) btnPers.onclick = () => this.respondToScan('personal');
+        if (btnDeny) btnDeny.onclick = () => this.respondToScan('deny');
+    }
+
+    hasAnyPublishedPage() {
+        return !!(this.publishedPages.personal || this.publishedPages.professional);
+    }
+
+    getActivePublishedPage() {
+        return this.publishedPages[this.activeProfileMode] || null;
+    }
+
+    async switchProfileMode(mode) {
+        const nextMode = mode === 'professional' ? 'professional' : 'personal';
+        if (nextMode === this.activeProfileMode) return;
+
+        // Save current unsaved draft in memory before switching
+        this.draftLayersByMode[this.activeProfileMode] = this.serializeCanvasLayers();
+        this.activeProfileMode = nextMode;
+
+        this.updateAuthUI();
+
+        // Restore draft or fetch published page for target mode
+        const draft = this.draftLayersByMode[nextMode];
+        if (Array.isArray(draft)) {
+            this.applyCanvasStateLayers(draft);
+        } else if (this.currentUser && this.publishedPages[nextMode]) {
+            await this.loadMySavedPage(nextMode);
+        } else {
+            this.layers = [];
+            this.selectedLayerId = null;
+            this.showInspector('none');
+            this.drawCanvas();
+            this.renderLayersList();
+            this.pushHistory();
+        }
+
+        // Refresh output showcase preview if open
+        const outputOverlay = document.getElementById('output-showcase-overlay');
+        if (outputOverlay && outputOverlay.style.display === 'flex') {
+            this.openOutputModal();
+        }
+    }
+
+    applyCanvasStateLayers(savedLayers) {
+        this.layers = savedLayers.map(layer => {
+            if (layer.type === 'image' && layer.imgSrc) {
+                const img = new Image();
+                img.onload = () => this.drawCanvas();
+                img.src = layer.imgSrc;
+                return { ...layer, imgObj: img };
+            }
+            return { ...layer };
+        });
+        this.selectedLayerId = null;
+        this.showInspector('none');
+        this.drawCanvas();
+        this.renderLayersList();
+        this.pushHistory();
     }
 
     setAuthMode(mode) {
@@ -1027,17 +1115,23 @@ class AppController {
             }
 
             this.currentUser = data.user;
-            this.publishedPage = data.page || null;
+            this.publishedPages = data.pages || { personal: data.page || null, professional: null };
+            if (data.companion && data.companion.mochi) {
+                this.companionMochi = data.companion.mochi;
+            }
             this.updateAuthUI();
             this.closeAuthModal(false);
+            this.startScanPolling();
             this.showToast(`🔑 Welcome, @${this.currentUser.username}!`);
 
             if (this.pendingActionAfterAuth) {
                 const fn = this.pendingActionAfterAuth;
                 this.pendingActionAfterAuth = null;
                 await fn();
-            } else if (this.publishedPage && this.layers.length === 0) {
-                await this.loadMySavedPage();
+            } else if (this.getActivePublishedPage() && this.layers.length === 0) {
+                await this.loadMySavedPage(this.activeProfileMode);
+            } else if (!this.getActivePublishedPage() && this.publishedPages.professional && this.layers.length === 0) {
+                await this.switchProfileMode('professional');
             }
         } catch (err) {
             if (errBox) {
@@ -1056,13 +1150,22 @@ class AppController {
             const data = await res.json();
             if (data.authenticated) {
                 this.currentUser = data.user;
-                this.publishedPage = data.page || null;
+                this.publishedPages = data.pages || { personal: data.page || null, professional: null };
+                if (data.companion && data.companion.mochi) {
+                    this.companionMochi = data.companion.mochi;
+                }
                 this.updateAuthUI();
-                if (this.publishedPage && urlParams.get('demo') !== 'social' && this.layers.length === 0) {
-                    await this.loadMySavedPage();
+                this.startScanPolling();
+                if (urlParams.get('demo') !== 'social' && this.layers.length === 0) {
+                    if (this.publishedPages[this.activeProfileMode]) {
+                        await this.loadMySavedPage(this.activeProfileMode);
+                    } else if (this.publishedPages.professional) {
+                        await this.switchProfileMode('professional');
+                    }
                 }
             } else {
                 this.updateAuthUI();
+                this.stopScanPolling();
                 const hasUrlMode = urlParams.get('step') || urlParams.get('demo') || urlParams.get('modal');
                 if (!hasUrlMode && !sessionStorage.getItem('guest_dismissed')) {
                     this.openAuthModal('login');
@@ -1077,8 +1180,13 @@ class AppController {
         try {
             await fetch('/api/auth/logout', { method: 'POST' });
         } catch (e) {}
+        this.stopScanPolling();
         this.currentUser = null;
-        this.publishedPage = null;
+        this.publishedPages = { personal: null, professional: null };
+        this.draftLayersByMode = { personal: null, professional: null };
+        this.companionMochi = null;
+        this.mochiDraft = null;
+        this.mochiSourceDataUrl = null;
         this.updateAuthUI();
         this.showToast('Logged out.');
     }
@@ -1091,34 +1199,51 @@ class AppController {
         const btnMyPage = document.getElementById('btn-header-my-page');
         const sidebarBox = document.getElementById('sidebar-publish-status');
         const sidebarLink = document.getElementById('sidebar-publish-link');
+        const sidebarBadge = document.getElementById('sidebar-publish-badge');
         const modalLinkRow = document.getElementById('modal-publish-link-row');
         const modalLink = document.getElementById('modal-publish-link');
         const titleInput = document.getElementById('publish-title-input');
+        const btnPubSidebar = document.getElementById('btn-publish-page');
+        const btnPubModal = document.getElementById('btn-modal-publish-page');
+
+        const isPro = this.activeProfileMode === 'professional';
+        const modeWord = isPro ? 'PROFESSIONAL' : 'PERSONAL';
+        document.querySelectorAll('[data-profile-mode]').forEach(btn => {
+            btn.classList.toggle('active', btn.getAttribute('data-profile-mode') === this.activeProfileMode);
+        });
+        if (btnPubSidebar) btnPubSidebar.textContent = `☁️ PUBLISH ${modeWord} PAGE`;
+        if (btnPubModal) btnPubModal.innerHTML = `<span>☁️</span> Publish / Update ${isPro ? 'Professional' : 'Personal'} Page`;
+        if (sidebarBadge) sidebarBadge.textContent = modeWord;
+
+        const activePage = this.getActivePublishedPage();
 
         if (this.currentUser) {
             if (pill) pill.style.display = 'inline-flex';
             if (nameEl) nameEl.textContent = `@${this.currentUser.username}`;
             if (btnLogin) btnLogin.style.display = 'none';
             if (btnLogout) btnLogout.style.display = 'inline-flex';
-            if (titleInput && !titleInput.value) {
-                titleInput.value = (this.publishedPage && this.publishedPage.title) || `${this.currentUser.display_name}'s Keychain`;
+
+            if (titleInput) {
+                titleInput.value = (activePage && activePage.title)
+                    || `${this.currentUser.display_name} (${isPro ? 'Professional' : 'Personal'})`;
             }
 
-            if (this.publishedPage && this.publishedPage.page_path) {
-                const fullUrl = `${window.location.origin}${this.publishedPage.page_path}`;
+            if (activePage && activePage.page_path) {
+                const publicQrUrl = `${window.location.origin}${activePage.page_path}`;
+                const previewUrl = `${activePage.page_path}?preview=${this.activeProfileMode}`;
                 if (btnMyPage) {
-                    btnMyPage.href = this.publishedPage.page_path;
+                    btnMyPage.href = previewUrl;
                     btnMyPage.style.display = 'inline-flex';
                 }
                 if (sidebarBox && sidebarLink) {
                     sidebarBox.style.display = 'block';
-                    sidebarLink.href = this.publishedPage.page_path;
-                    sidebarLink.textContent = fullUrl;
+                    sidebarLink.href = previewUrl;
+                    sidebarLink.textContent = publicQrUrl;
                 }
                 if (modalLinkRow && modalLink) {
                     modalLinkRow.style.display = 'block';
-                    modalLink.href = this.publishedPage.page_path;
-                    modalLink.textContent = fullUrl;
+                    modalLink.href = previewUrl;
+                    modalLink.textContent = `${publicQrUrl} (${isPro ? 'Professional' : 'Personal'} Preview)`;
                 }
             } else {
                 if (btnMyPage) btnMyPage.style.display = 'none';
@@ -1149,9 +1274,10 @@ class AppController {
         });
     }
 
-    async loadMySavedPage() {
+    async loadMySavedPage(profileType = null) {
+        const mode = profileType === 'professional' ? 'professional' : (profileType === 'personal' ? 'personal' : this.activeProfileMode);
         try {
-            const res = await fetch('/api/pages/mine');
+            const res = await fetch(`/api/pages/mine?profile_type=${encodeURIComponent(mode)}`);
             if (!res.ok) return;
             const data = await res.json();
             if (!data.exists || !data.page) return;
@@ -1159,26 +1285,13 @@ class AppController {
             const savedLayers = Array.isArray(data.page.canvas_state) ? data.page.canvas_state : [];
             if (savedLayers.length === 0) return;
 
-            this.layers = savedLayers.map(layer => {
-                if (layer.type === 'image' && layer.imgSrc) {
-                    const img = new Image();
-                    img.onload = () => this.drawCanvas();
-                    img.src = layer.imgSrc;
-                    return { ...layer, imgObj: img };
-                }
-                return { ...layer };
-            });
+            this.draftLayersByMode[mode] = savedLayers;
+            if (mode !== this.activeProfileMode) return;
 
-            const titleInput = document.getElementById('publish-title-input');
-            if (titleInput && data.page.title) {
-                titleInput.value = data.page.title;
-            }
-
+            this.applyCanvasStateLayers(savedLayers);
+            this.updateAuthUI();
             this.setStep(3);
-            this.drawCanvas();
-            this.renderLayersList();
-            this.pushHistory();
-            this.showToast('📂 Loaded your saved KeyChain page!');
+            this.showToast(`📂 Loaded your ${mode} KeyChain page!`);
         } catch (err) {
             console.warn('Failed to load saved page:', err);
         }
@@ -1193,12 +1306,15 @@ class AppController {
         }
 
         try {
+            const mode = this.activeProfileMode;
             const exportCanvas = this.compileExportCanvas();
             const imageData = exportCanvas.toDataURL('image/png');
             const titleInput = document.getElementById('publish-title-input');
+            const activePage = this.getActivePublishedPage();
+
             const title = (titleInput && titleInput.value.trim())
-                || (this.publishedPage && this.publishedPage.title)
-                || `${this.currentUser.display_name}'s Keychain`;
+                || (activePage && activePage.title)
+                || `${this.currentUser.display_name} (${mode})`;
 
             const hotspots = this.layers
                 .filter(l => l.visible && l.type === 'social')
@@ -1217,15 +1333,19 @@ class AppController {
                     copied: !!l.copied
                 }));
 
+            const serialized = this.serializeCanvasLayers();
+            this.draftLayersByMode[mode] = serialized;
+
             const res = await fetch('/api/pages/save', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
+                    profile_type: mode,
                     title,
                     qr_label: `@${this.currentUser.username}`,
                     image_data: imageData,
                     hotspots,
-                    canvas_state: this.serializeCanvasLayers()
+                    canvas_state: serialized
                 })
             });
 
@@ -1235,15 +1355,505 @@ class AppController {
                 return false;
             }
 
-            this.publishedPage = data.page;
+            this.publishedPages = data.pages || { ...this.publishedPages, [mode]: data.page };
             this.updateAuthUI();
             if (!opts.silentIfUnchanged) {
-                this.showToast(`☁️ Published! Live at ${data.page.page_path}`);
+                this.showToast(`☁️ Published ${mode} page!`);
             }
             return true;
         } catch (err) {
             this.showToast('Publish error: ' + err.message);
             return false;
+        }
+    }
+
+    // ==========================================
+    // LIVE QR SCAN APPROVAL GATE
+    // ==========================================
+
+    startScanPolling() {
+        this.stopScanPolling();
+        if (!this.currentUser) return;
+        this.pollPendingScans();
+        this.scanPollTimer = setInterval(() => this.pollPendingScans(), 1500);
+    }
+
+    stopScanPolling() {
+        if (this.scanPollTimer) {
+            clearInterval(this.scanPollTimer);
+            this.scanPollTimer = null;
+        }
+    }
+
+    playScanChime() {
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            const ctx = new AudioCtx();
+            const now = ctx.currentTime;
+            [660, 880].forEach((freq, i) => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.value = freq;
+                gain.gain.setValueAtTime(0.08, now + i * 0.11);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.14);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(now + i * 0.11);
+                osc.stop(now + i * 0.11 + 0.15);
+            });
+        } catch (e) {}
+    }
+
+    async pollPendingScans() {
+        if (!this.currentUser) return;
+        try {
+            const res = await fetch('/api/scans/pending', { cache: 'no-store' });
+            if (!res.ok) return;
+            const data = await res.json();
+            const list = data.pending || [];
+
+            if (list.length === 0) {
+                if (this.activeScanId) {
+                    this.activeScanId = null;
+                    const overlay = document.getElementById('scan-alert-overlay');
+                    if (overlay) overlay.style.display = 'none';
+                }
+                return;
+            }
+
+            const nextScan = list.find(s => !this.handledScanIds.has(s.scan_id));
+            if (!nextScan) return;
+
+            if (this.activeScanId !== nextScan.scan_id) {
+                this.activeScanId = nextScan.scan_id;
+                this.showScanAlertModal(nextScan, data.has_personal, data.has_professional);
+            }
+        } catch (e) {}
+    }
+
+    showScanAlertModal(scan, hasPersonal, hasPro) {
+        const overlay = document.getElementById('scan-alert-overlay');
+        const deviceEl = document.getElementById('scan-alert-device');
+        const errBox = document.getElementById('scan-alert-error');
+        const btnPro = document.getElementById('btn-scan-share-professional');
+        const btnPers = document.getElementById('btn-scan-share-personal');
+        const proBadge = document.getElementById('scan-pro-badge');
+        const persBadge = document.getElementById('scan-personal-badge');
+
+        if (deviceEl) deviceEl.textContent = scan.scanner_info || 'Mobile QR Scanner';
+        if (errBox) errBox.style.display = 'none';
+
+        if (btnPro) btnPro.disabled = !hasPro;
+        if (btnPers) btnPers.disabled = !hasPersonal;
+        if (proBadge) proBadge.textContent = hasPro ? 'PUBLISHED' : 'NOT PUBLISHED';
+        if (persBadge) persBadge.textContent = hasPersonal ? 'PUBLISHED' : 'NOT PUBLISHED';
+
+        if (overlay) {
+            overlay.style.display = 'flex';
+            this.playScanChime();
+        }
+    }
+
+    async respondToScan(choice) {
+        if (!this.activeScanId) return;
+        const scanId = this.activeScanId;
+        const errBox = document.getElementById('scan-alert-error');
+        const overlay = document.getElementById('scan-alert-overlay');
+
+        try {
+            const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}/decide`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ choice })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                if (errBox) {
+                    errBox.textContent = data.error || 'Could not apply choice.';
+                    errBox.style.display = 'block';
+                }
+                return;
+            }
+
+            this.handledScanIds.add(scanId);
+            this.activeScanId = null;
+            if (overlay) overlay.style.display = 'none';
+
+            if (choice === 'professional') {
+                this.showToast('💼 Shared your Professional Page!');
+            } else if (choice === 'personal') {
+                this.showToast('✨ Shared your Personal Page!');
+            } else {
+                this.showToast('🚫 Scan declined — page not shared.');
+            }
+        } catch (err) {
+            if (errBox) {
+                errBox.textContent = 'Network error: ' + err.message;
+                errBox.style.display = 'block';
+            }
+        }
+    }
+
+    // ==========================================
+    // CHARACTER-INSPIRED 3D DASAI MOCHI FORGE
+    // ==========================================
+
+    getCompanionMochi() {
+        if (this.companionMochi && this.companionMochi.helmet_primary) {
+            return this.companionMochi;
+        }
+        const fallback = (this.currentUser && this.currentUser.username) || 'MOCHI';
+        return window.MochiEngine ? window.MochiEngine.defaultMochi(fallback) : {
+            name: 'MOCHI', seed: '7A3F', helmet_primary: '#e60012', helmet_secondary: '#1d2230', visor_glow: '#00f0ff',
+            top_style: 1, visor_style: 0, eye_style: 0, emblem: 0, aura: 0
+        };
+    }
+
+    setupMochiQuiz() {
+        if (!window.MochiEngine) return;
+        this.mochiActiveMood = 0;
+
+        const btnOpen = document.getElementById('btn-open-mochi-quiz');
+        const btnClose = document.getElementById('btn-close-mochi-quiz');
+        const btnCloseX = document.getElementById('btn-close-mochi-quiz-x');
+        const btnSave = document.getElementById('btn-mochi-save');
+        const btnSaveSync = document.getElementById('btn-mochi-save-and-sync');
+        const btnIdle = document.getElementById('btn-mochi-view-idle');
+        const btnQr = document.getElementById('btn-mochi-view-qr');
+        const dropZone = document.getElementById('mochi-drop-zone');
+        const fileInput = document.getElementById('mochi-file-input');
+        const nameInput = document.getElementById('mochi-char-name');
+
+        if (btnOpen) btnOpen.onclick = () => this.openMochiQuiz();
+        if (btnClose) btnClose.onclick = () => this.closeMochiQuiz();
+        if (btnCloseX) btnCloseX.onclick = () => this.closeMochiQuiz();
+        if (btnSave) btnSave.onclick = () => this.saveCompanion(false);
+        if (btnSaveSync) btnSaveSync.onclick = () => this.saveCompanion(true);
+
+        if (btnIdle) {
+            btnIdle.onclick = () => {
+                this.mochiPreviewMode = 'idle';
+                btnIdle.classList.add('active');
+                if (btnQr) btnQr.classList.remove('active');
+                this.renderMochiQuizCanvas();
+            };
+        }
+        if (btnQr) {
+            btnQr.onclick = () => {
+                this.mochiPreviewMode = 'qr';
+                btnQr.classList.add('active');
+                if (btnIdle) btnIdle.classList.remove('active');
+                this.renderMochiQuizCanvas();
+            };
+        }
+
+        // Populate 8 interactive feedback mood tester buttons
+        const moodGrid = document.getElementById('mochi-mood-grid');
+        if (moodGrid && moodGrid.children.length === 0) {
+            window.MochiEngine.MOODS.forEach((m) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'profile-mode-btn' + (m.id === 0 ? ' active' : '');
+                btn.style.fontSize = '10.5px';
+                btn.style.padding = '5px 4px';
+                btn.textContent = m.label;
+                btn.setAttribute('data-mochi-mood', String(m.id));
+                btn.onclick = () => {
+                    this.mochiActiveMood = m.id;
+                    moodGrid.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+                    if (this.mochiWebGLStage) this.mochiWebGLStage.setMood(m.id);
+                    this.renderMochiQuizCanvas();
+                    if (this.esp32 && this.esp32.isConnected) {
+                        this.esp32.sendLine(`SET_MOOD|${m.id}`).catch(() => {});
+                    }
+                };
+                moodGrid.appendChild(btn);
+            });
+        }
+
+        // Populate trait selectors
+        const populateSelect = (id, list, field) => {
+            const sel = document.getElementById(id);
+            if (!sel) return;
+            if (sel.options.length === 0) {
+                list.forEach((label, idx) => {
+                    const opt = document.createElement('option');
+                    opt.value = String(idx);
+                    opt.textContent = label;
+                    sel.appendChild(opt);
+                });
+            }
+            sel.onchange = () => {
+                if (!this.mochiDraft) this.mochiDraft = this.getCompanionMochi();
+                this.mochiDraft[field] = parseInt(sel.value, 10) || 0;
+                if (this.mochiWebGLStage) this.mochiWebGLStage.setMochi(this.mochiDraft);
+                this.renderMochiQuizCanvas();
+            };
+        };
+        const L = window.MochiEngine.TRAIT_LABELS;
+        populateSelect('mochi-sel-top', L.top, 'top_style');
+        populateSelect('mochi-sel-visor', L.visor, 'visor_style');
+        populateSelect('mochi-sel-eyes', L.eyes, 'eye_style');
+        populateSelect('mochi-sel-emblem', L.emblem, 'emblem');
+        populateSelect('mochi-sel-aura', L.aura, 'aura');
+
+        // Color pickers
+        const bindColor = (id, field) => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.oninput = () => {
+                if (!this.mochiDraft) this.mochiDraft = this.getCompanionMochi();
+                this.mochiDraft[field] = el.value;
+                if (this.mochiWebGLStage) this.mochiWebGLStage.setMochi(this.mochiDraft);
+            };
+        };
+        bindColor('mochi-col-primary', 'helmet_primary');
+        bindColor('mochi-col-secondary', 'helmet_secondary');
+        bindColor('mochi-col-glow', 'visor_glow');
+
+        // Shader sliders
+        const syncShader = () => {
+            if (!this.mochiDraft) this.mochiDraft = this.getCompanionMochi();
+            const rimEl = document.getElementById('mochi-shader-rim');
+            const glossEl = document.getElementById('mochi-shader-gloss');
+            const bloomEl = document.getElementById('mochi-shader-bloom');
+            const rim = rimEl ? parseInt(rimEl.value, 10) / 100 : 1.25;
+            const gloss = glossEl ? parseInt(glossEl.value, 10) / 100 : 1.0;
+            const visorBloom = bloomEl ? parseInt(bloomEl.value, 10) / 100 : 1.15;
+            const vr = document.getElementById('val-mochi-rim');
+            const vg = document.getElementById('val-mochi-gloss');
+            const vb = document.getElementById('val-mochi-bloom');
+            if (vr && rimEl) vr.textContent = rimEl.value;
+            if (vg && glossEl) vg.textContent = glossEl.value;
+            if (vb && bloomEl) vb.textContent = bloomEl.value;
+            this.mochiDraft.shader = { rim, gloss, visorBloom };
+            if (this.mochiWebGLStage) this.mochiWebGLStage.setMochi(this.mochiDraft);
+        };
+        ['mochi-shader-rim', 'mochi-shader-gloss', 'mochi-shader-bloom'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.oninput = syncShader;
+        });
+
+        if (nameInput) {
+            nameInput.oninput = () => {
+                if (!this.mochiDraft) this.mochiDraft = this.getCompanionMochi();
+                this.mochiDraft.name = nameInput.value.trim().toUpperCase().slice(0, 12) || 'MOCHI';
+                this.renderMochiQuizCanvas();
+            };
+        }
+
+        if (dropZone && fileInput) {
+            dropZone.onclick = () => fileInput.click();
+            fileInput.onchange = (e) => {
+                if (e.target.files && e.target.files[0]) {
+                    this.handleMochiFile(e.target.files[0]);
+                    fileInput.value = '';
+                }
+            };
+            dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropZone.classList.add('dragover');
+            });
+            dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+            dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('dragover');
+                if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                    this.handleMochiFile(e.dataTransfer.files[0]);
+                }
+            });
+        }
+
+        const glCanvas = document.getElementById('mochi-webgl-canvas');
+        if (glCanvas && window.MochiEngine.MochiWebGLStage) {
+            this.mochiWebGLStage = new window.MochiEngine.MochiWebGLStage(glCanvas);
+        }
+    }
+
+    openMochiQuiz() {
+        const overlay = document.getElementById('mochi-quiz-overlay');
+        const errBox = document.getElementById('mochi-quiz-error');
+        if (!overlay || !window.MochiEngine) return;
+        if (errBox) errBox.style.display = 'none';
+
+        this.mochiDraft = JSON.parse(JSON.stringify(this.getCompanionMochi()));
+        this.applyMochiDraftToUI();
+        overlay.style.display = 'flex';
+
+        if (this.mochiWebGLStage) {
+            this.mochiWebGLStage.setMood(this.mochiActiveMood || 0);
+            this.mochiWebGLStage.start();
+        }
+        if (this.mochiPreviewTimer) clearInterval(this.mochiPreviewTimer);
+        this.renderMochiQuizCanvas();
+        this.mochiPreviewTimer = setInterval(() => this.renderMochiQuizCanvas(), 75);
+    }
+
+    closeMochiQuiz() {
+        if (this.mochiWebGLStage) this.mochiWebGLStage.stop();
+        if (this.mochiPreviewTimer) {
+            clearInterval(this.mochiPreviewTimer);
+            this.mochiPreviewTimer = null;
+        }
+        const overlay = document.getElementById('mochi-quiz-overlay');
+        if (overlay) overlay.style.display = 'none';
+    }
+
+    applyMochiDraftToUI() {
+        const m = this.mochiDraft || this.getCompanionMochi();
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+
+        setVal('mochi-char-name', m.name || 'MOCHI');
+        setVal('mochi-col-primary', m.helmet_primary || '#e60012');
+        setVal('mochi-col-secondary', m.helmet_secondary || '#1d2230');
+        setVal('mochi-col-glow', m.visor_glow || '#00f0ff');
+        setVal('mochi-sel-top', String(m.top_style | 0));
+        setVal('mochi-sel-visor', String(m.visor_style | 0));
+        setVal('mochi-sel-eyes', String(m.eye_style | 0));
+        setVal('mochi-sel-emblem', String(m.emblem | 0));
+        setVal('mochi-sel-aura', String(m.aura | 0));
+
+        const sh = m.shader || {};
+        const rimPct = Math.round((sh.rim !== undefined ? sh.rim : 1.25) * 100);
+        const glossPct = Math.round((sh.gloss !== undefined ? sh.gloss : 1.0) * 100);
+        const bloomPct = Math.round((sh.visorBloom !== undefined ? sh.visorBloom : 1.15) * 100);
+        setVal('mochi-shader-rim', rimPct);
+        setVal('mochi-shader-gloss', glossPct);
+        setVal('mochi-shader-bloom', bloomPct);
+        const vr = document.getElementById('val-mochi-rim');
+        const vg = document.getElementById('val-mochi-gloss');
+        const vb = document.getElementById('val-mochi-bloom');
+        if (vr) vr.textContent = String(rimPct);
+        if (vg) vg.textContent = String(glossPct);
+        if (vb) vb.textContent = String(bloomPct);
+
+        const inspoBadge = document.getElementById('mochi-inspo-badge');
+        const inspoThumb = document.getElementById('mochi-inspo-thumb');
+        if (inspoBadge && inspoThumb) {
+            if (m.inspiration_thumb) {
+                inspoThumb.src = m.inspiration_thumb;
+                inspoBadge.style.display = 'flex';
+            } else {
+                inspoBadge.style.display = 'none';
+            }
+        }
+
+        if (this.mochiWebGLStage) {
+            this.mochiWebGLStage.setMochi(m);
+        }
+        this.renderMochiQuizCanvas();
+    }
+
+    handleMochiFile(file) {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            this.mochiSourceDataUrl = ev.target.result;
+            const nameInput = document.getElementById('mochi-char-name');
+            const stem = (file.name || 'MOCHI').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9 _-]+/g, '').trim().slice(0, 12).toUpperCase();
+            if (nameInput && stem) nameInput.value = stem;
+            this.generateMochiFromSource(this.mochiSourceDataUrl);
+        };
+        reader.readAsDataURL(file);
+    }
+
+    async generateMochiFromSource(dataUrl) {
+        const errBox = document.getElementById('mochi-quiz-error');
+        const loadingOverlay = document.getElementById('loading-overlay');
+        const loadingText = document.getElementById('loading-text');
+        const nameInput = document.getElementById('mochi-char-name');
+
+        if (errBox) errBox.style.display = 'none';
+        if (loadingText) loadingText.textContent = 'FORGING INSPIRED 3D DASAI MOCHI...';
+        if (loadingOverlay) loadingOverlay.style.display = 'flex';
+
+        try {
+            const name = (nameInput ? nameInput.value.trim() : '') || 'MOCHI';
+            const res = await fetch('/api/mochi/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image: dataUrl, name })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                throw new Error(data.error || 'Failed to inspire Dasai Mochi.');
+            }
+
+            this.mochiDraft = data.mochi;
+            this.applyMochiDraftToUI();
+            this.showToast(`✨ Forged ${data.mochi.name} Mochi (${data.mochi.labels.top} · ${data.mochi.labels.eyes})!`);
+        } catch (err) {
+            if (errBox) {
+                errBox.textContent = err.message;
+                errBox.style.display = 'block';
+            }
+        } finally {
+            if (loadingOverlay) loadingOverlay.style.display = 'none';
+            if (loadingText) loadingText.textContent = 'AUTO-CUTTING BACKGROUND...';
+        }
+    }
+
+    renderMochiQuizCanvas() {
+        const canvas = document.getElementById('mochi-quiz-oled-preview');
+        if (!canvas || !window.MochiEngine) return;
+        const mochi = this.mochiDraft || this.getCompanionMochi();
+        const mood = this.mochiActiveMood || 0;
+        if (this.mochiPreviewMode === 'qr' && window.MiniQRCode) {
+            const slug = (this.currentUser && this.currentUser.username) || 'you';
+            const demoUrl = `${window.location.origin}/u/${slug}`;
+            if (!this._mochiDemoQr || this._mochiDemoQrUrl !== demoUrl) {
+                this._mochiDemoQr = window.MiniQRCode.encode(demoUrl);
+                this._mochiDemoQrUrl = demoUrl;
+            }
+            window.MochiEngine.renderOledWithQR(canvas, mochi, this._mochiDemoQr, `@${slug}`, Date.now(), mood);
+        } else {
+            window.MochiEngine.renderOledIdle(canvas, mochi, Date.now(), mood);
+        }
+    }
+
+    async saveCompanion(openEsp32After = false) {
+        const errBox = document.getElementById('mochi-quiz-error');
+        if (errBox) errBox.style.display = 'none';
+
+        const draft = this.mochiDraft || this.getCompanionMochi();
+
+        if (!this.currentUser) {
+            this.companionMochi = draft;
+            this.pendingActionAfterAuth = () => this.saveCompanion(openEsp32After);
+            this.closeMochiQuiz();
+            this.openAuthModal('login');
+            this.showToast('Log in to save your Dasai Mochi to your account!');
+            return;
+        }
+
+        try {
+            const res = await fetch('/api/companion', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mochi: draft })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                if (errBox) {
+                    errBox.textContent = data.error || 'Could not save Mochi.';
+                    errBox.style.display = 'block';
+                }
+                return;
+            }
+
+            this.companionMochi = data.mochi;
+            this.closeMochiQuiz();
+            this.showToast(`👾 Saved ${data.mochi.name} Dasai Mochi!`);
+
+            if (openEsp32After && this.esp32) {
+                this.esp32.openModal();
+            }
+        } catch (err) {
+            if (errBox) {
+                errBox.textContent = 'Network error: ' + err.message;
+                errBox.style.display = 'block';
+            }
         }
     }
     
@@ -1792,6 +2402,20 @@ class AppController {
             ctx.beginPath();
             ctx.arc(x, y + 5, 5, -Math.PI * 0.8, -Math.PI * 0.2);
             ctx.stroke();
+        } else if (platform === 'contact') {
+            // Emerald Save Contact / Phone Card Badge
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            ctx.fillStyle = color || '#10b981';
+            ctx.fill();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(x, y - 3.2, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(x, y + 6.5, 5.5, Math.PI, 0);
+            ctx.fill();
         } else {
             // Custom generic link badge
             ctx.beginPath();
@@ -2877,6 +3501,10 @@ class AppController {
                 const digits = h.replace(/[^0-9]/g, '');
                 return `https://wa.me/${digits || h}`;
             }
+            case 'contact': {
+                const contactName = (this.currentUser && (this.currentUser.display_name || this.currentUser.username)) || 'KeyChain Contact';
+                return `/api/contact.vcf?phone=${encodeURIComponent(h)}&name=${encodeURIComponent(contactName)}`;
+            }
             case 'discord': {
                 if (h.includes('discord.gg/') || h.includes('discord.com/')) {
                     return `https://${h.replace(/^https?:\/\//, '')}`;
@@ -2964,11 +3592,15 @@ class AppController {
                     hs.style.zIndex = '20';
                     hs.style.transition = 'all 0.15s ease';
 
-                    // 1. Clickable Card Link (redirects to platform)
+                    // 1. Clickable Card Link (redirects to platform or opens native contact save)
                     const linkArea = document.createElement('a');
                     linkArea.href = redirectUrl;
-                    linkArea.target = '_blank';
-                    linkArea.title = `Redirect to ${layer.label || 'Link'}: ${layer.handle}`;
+                    if (layer.platform === 'contact') {
+                        linkArea.title = `Save ${layer.handle} to Contacts`;
+                    } else {
+                        linkArea.target = '_blank';
+                        linkArea.title = `Redirect to ${layer.label || 'Link'}: ${layer.handle}`;
+                    }
                     linkArea.style.position = 'absolute';
                     linkArea.style.left = '0';
                     linkArea.style.top = '0';
@@ -3042,7 +3674,7 @@ class AppController {
                             <span style="font-size: 13px; color: #ffffff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${layer.handle}</span>
                         </div>
                         <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                            <a href="${redirectUrl}" target="_blank" class="btn btn-secondary btn-sm" style="font-size: 11px; padding: 4px 10px; text-decoration: none; border-color: var(--fg);" title="Open Platform">VISIT ↗</a>
+                            <a href="${redirectUrl}" ${layer.platform === 'contact' ? '' : 'target="_blank"'} class="btn btn-secondary btn-sm" style="font-size: 11px; padding: 4px 10px; text-decoration: none; border-color: var(--fg);" title="${layer.platform === 'contact' ? 'Save Contact' : 'Open Platform'}">${layer.platform === 'contact' ? 'SAVE 📇' : 'VISIT ↗'}</a>
                             <button class="btn btn-primary btn-sm btn-copy-card-row" style="font-size: 11px; padding: 4px 10px;" title="Copy Handle">COPY 📋</button>
                         </div>
                     `;
@@ -3102,7 +3734,7 @@ class AppController {
                 z-index: 20;
             ">
                 <!-- Redirection Link to Platform -->
-                <a href="${redirectUrl}" target="_blank" class="card-link" title="Open ${layer.label || 'Link'} (${layer.handle})" style="
+                <a href="${redirectUrl}" ${layer.platform === 'contact' ? '' : 'target="_blank"'} class="card-link" title="${layer.platform === 'contact' ? 'Save ' + layer.handle + ' to Contacts' : 'Open ' + (layer.label || 'Link') + ' (' + layer.handle + ')'}" style="
                     position: absolute;
                     left: 0;
                     top: 0;

@@ -39,6 +39,7 @@
                 <a class="btn btn-secondary btn-header-sm" id="btn-header-my-page" href="#" target="_blank" style="display: none;" title="Open my published public page">MY PAGE ↗</a>
                 <button class="btn btn-secondary btn-header-sm" id="btn-open-auth" title="Log in or Sign up">LOGIN</button>
                 <button class="btn btn-secondary btn-header-sm" id="btn-header-logout" style="display: none;" title="Log out">LOGOUT</button>
+                <button class="btn btn-secondary btn-header-sm" id="btn-open-mochi-quiz" title="Drop a character image to forge a shaded 3D Mochi + ESP32 OLED companion">👾 MY MOCHI</button>
                 <button class="btn btn-primary btn-header-sm" id="btn-open-esp32-modal" title="Connect ESP32 OLED via USB">⚡ ESP32</button>
                 <button class="btn btn-secondary btn-icon" id="btn-undo" title="Undo" disabled>↩</button>
                 <button class="btn btn-secondary btn-icon" id="btn-redo" title="Redo" disabled>↪</button>
@@ -396,6 +397,7 @@
                                     <option value="youtube">YouTube</option>
                                     <option value="snapchat">Snapchat</option>
                                     <option value="whatsapp">WhatsApp</option>
+                                    <option value="contact">Save Contact (Phone)</option>
                                     <option value="discord">Discord</option>
                                     <option value="linkedin">LinkedIn</option>
                                     <option value="email">Email / Gmail</option>
@@ -433,10 +435,14 @@
                         <!-- Export Actions -->
                         <div class="inspector-panel bottom-pinned">
                             <h3>KeyChain Output</h3>
-                            <button class="btn btn-secondary btn-full" id="btn-publish-page" style="margin-bottom: 10px;">☁️ PUBLISH MY PAGE</button>
+                            <div class="profile-mode-tabs" style="margin-bottom: 10px;">
+                                <button type="button" class="profile-mode-btn active" data-profile-mode="personal" id="btn-mode-personal">✨ PERSONAL</button>
+                                <button type="button" class="profile-mode-btn" data-profile-mode="professional" id="btn-mode-professional">💼 PRO</button>
+                            </div>
+                            <button class="btn btn-secondary btn-full" id="btn-publish-page" style="margin-bottom: 10px;">☁️ PUBLISH PERSONAL PAGE</button>
                             <button class="btn btn-primary btn-full" id="btn-export-png">VIEW INTERACTIVE OUTPUT ➔</button>
                             <div class="publish-status-box" id="sidebar-publish-status" style="display: none;">
-                                <div style="color: #aaaaaa; margin-bottom: 4px; font-weight: 600;">LIVE PAGE URL:</div>
+                                <div style="color: #aaaaaa; margin-bottom: 4px; font-weight: 600;">LIVE QR LINK (<span id="sidebar-publish-badge">PERSONAL</span>):</div>
                                 <a id="sidebar-publish-link" class="publish-url-link" href="#" target="_blank">/u/user</a>
                             </div>
                         </div>
@@ -558,20 +564,24 @@
                             <h4 style="margin: 0 0 10px 0; color: #ffffff; font-size: 18px; transform: skew(-4deg); text-shadow: 2px 2px 0 var(--red);">
                                 PUBLISH &amp; ESP32 QR SYNC
                             </h4>
+                            <div class="profile-mode-tabs" style="margin-bottom: 10px;">
+                                <button type="button" class="profile-mode-btn active" data-profile-mode="personal" id="btn-modal-mode-personal">✨ PERSONAL PAGE</button>
+                                <button type="button" class="profile-mode-btn" data-profile-mode="professional" id="btn-modal-mode-professional">💼 PROFESSIONAL PAGE</button>
+                            </div>
                             <div class="control-group" style="margin-bottom: 10px;">
-                                <label for="publish-title-input" style="font-size: 12px; color: #ccc; display: block; margin-bottom: 4px;">Page Title (shown when QR is scanned)</label>
+                                <label for="publish-title-input" style="font-size: 12px; color: #ccc; display: block; margin-bottom: 4px;">Page Title</label>
                                 <input type="text" id="publish-title-input" class="input-text" placeholder="My KeyChain Page" style="padding: 7px 10px; font-size: 14px;">
                             </div>
                             <div style="display: flex; flex-direction: column; gap: 8px;">
                                 <button class="btn btn-primary" id="btn-modal-publish-page" style="font-size: 14px; padding: 10px 14px; justify-content: flex-start;">
-                                    <span>☁️</span> Publish / Update My Public Page
+                                    <span>☁️</span> Publish / Update Personal Page
                                 </button>
                                 <button class="btn btn-secondary" id="btn-output-sync-esp32" style="font-size: 14px; padding: 10px 14px; justify-content: flex-start; border-color: #10b981; color: #34d399;">
                                     <span>⚡</span> Connect &amp; Update ESP32 QR (USB)
                                 </button>
                             </div>
                             <div id="modal-publish-link-row" style="display: none; margin-top: 10px; padding: 8px 10px; background: #111; border: 1px solid #333; font-size: 12.5px;">
-                                Live at: <a id="modal-publish-link" href="#" target="_blank" class="publish-url-link"></a>
+                                Owner Preview: <a id="modal-publish-link" href="#" target="_blank" class="publish-url-link"></a>
                             </div>
                         </div>
 
@@ -689,15 +699,20 @@
                         <div class="oled-preview-bezel">
                             <div style="font-family: var(--font-heading); font-size: 13px; color: #9ca3af; letter-spacing: 1px;">128×64 OLED LIVE PREVIEW</div>
                             <canvas id="esp-oled-preview" width="256" height="128"></canvas>
+                            <div class="profile-mode-tabs" style="width: 100%;">
+                                <button type="button" class="profile-mode-btn active" id="btn-esp-preview-qr">QR + MOCHI</button>
+                                <button type="button" class="profile-mode-btn" id="btn-esp-preview-idle">IDLE MOCHI</button>
+                            </div>
                             <div id="esp-qr-meta" style="font-size: 11.5px; color: #9ca3af; text-align: center;">Ready</div>
                         </div>
 
                         <div style="background: #000; border: 2px solid #333; padding: 12px; font-size: 12px; color: #bbb; line-height: 1.5;">
-                            <div style="font-family: var(--font-heading); color: #fff; font-size: 14px; margin-bottom: 4px;">HARDWARE WIRING (I2C)</div>
+                            <div style="font-family: var(--font-heading); color: #fff; font-size: 14px; margin-bottom: 4px;">HARDWARE WIRING (I2C + TOUCH)</div>
                             <div>• OLED VCC → ESP32 <code>3V3</code></div>
                             <div>• OLED GND → ESP32 <code>GND</code></div>
                             <div>• OLED SDA → ESP32 <code>GPIO 21</code></div>
                             <div>• OLED SCL → ESP32 <code>GPIO 22</code></div>
+                            <div>• Touch Toggle → ESP32 <code>GPIO 4</code> (T0)</div>
                             <div style="margin-top: 6px; color: #888;">Firmware file: <code>esp/esp_code.txt</code></div>
                         </div>
                     </div>
@@ -720,8 +735,15 @@
 
                         <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px;">
                             <button type="button" class="btn btn-secondary" id="btn-esp-connect">1. CONNECT ESP32 (USB)</button>
-                            <button type="button" class="btn btn-primary" id="btn-esp-push-qr" disabled>2. UPDATE QR ON ESP32</button>
+                            <button type="button" class="btn btn-primary" id="btn-esp-push-qr" disabled>2. SYNC QR + MOCHI TO ESP32</button>
                             <button type="button" class="btn btn-secondary" id="btn-esp-disconnect" disabled>DISCONNECT</button>
+                        </div>
+
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #0b0b0b; border: 2px solid #333; padding: 10px 12px;">
+                            <div style="font-size: 12.5px; color: #ccc;">
+                                Active Mochi: <strong id="esp-active-mochi-label" style="color: #fff;">Default Mochi</strong>
+                            </div>
+                            <button type="button" class="btn btn-secondary btn-header-sm" id="btn-esp-edit-mochi">👾 UPLOAD CHARACTER</button>
                         </div>
 
                         <div>
@@ -736,13 +758,175 @@
                 </div>
             </div>
         </div>
+
+        <!-- Character-Inspired 3D PBR Dasai Mochi Forge Modal -->
+        <div class="modal-backdrop" id="mochi-quiz-overlay" style="display: none; align-items: center; justify-content: center; z-index: 1120;">
+            <div class="modal-content" style="background: var(--pn); padding: 20px 24px; max-width: 980px; width: 96%; max-height: 95vh; display: flex; flex-direction: column; overflow: hidden;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <h3 style="margin: 0; color: white; font-family: var(--font-heading); font-size: 25px; transform: skew(-5deg); text-shadow: 2px 2px 0 var(--red);">
+                        👾 DASAI MOCHI FORGE (CHARACTER-INSPIRED 3D SHADER)
+                    </h3>
+                    <button id="btn-close-mochi-quiz-x" style="background: none; border: none; color: var(--fg); font-size: 28px; cursor: pointer; padding: 4px; line-height: 1; font-family: var(--font-heading);">&times;</button>
+                </div>
+
+                <p style="color: #cccccc; font-size: 13px; margin-bottom: 12px;">
+                    Drop any character image to inspire your custom 3D Dasai Mochi helmet, colors, visor glow, headgear, and expressive OLED face. Move your mouse over the 3D Mochi to tilt it and test feedback reactions below!
+                </p>
+
+                <div style="display: grid; grid-template-columns: 340px 1fr; gap: 20px; overflow-y: auto; flex: 1; min-height: 0; padding-right: 4px;">
+                    <!-- Left: 3D SDF Raymarched PBR Dasai Mochi + Feedback Tester + 128x64 OLED Preview -->
+                    <div style="display: flex; flex-direction: column; gap: 10px; align-items: center;">
+                        <div style="position: relative; width: 320px; height: 300px; border: 3px solid var(--fg); box-shadow: 6px 6px 0 var(--red), 10px 10px 0 #000; background: #07080d; overflow: hidden;">
+                            <canvas id="mochi-webgl-canvas" width="320" height="300" style="width: 320px; height: 300px; display: block; cursor: grab;"></canvas>
+                            <div id="mochi-inspo-badge" style="display: none; position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,0.78); border: 2px solid var(--fg); padding: 3px; align-items: center; gap: 6px;">
+                                <img id="mochi-inspo-thumb" src="" alt="Inspiration" style="width: 34px; height: 34px; object-fit: contain; display: block;">
+                                <span style="font-family: var(--font-heading); font-size: 10px; color: #ddd; padding-right: 4px;">INSPO</span>
+                            </div>
+                        </div>
+
+                        <!-- Feedback / Emotion Preview Pills (Ready for future feedback triggers!) -->
+                        <div style="width: 320px; background: #0b0b0b; border: 2px solid #333; padding: 8px;">
+                            <div style="font-family: var(--font-heading); font-size: 11px; color: #9ca3af; letter-spacing: 0.8px; margin-bottom: 6px;">TEST FEEDBACK REACTIONS (8 MOODS)</div>
+                            <div id="mochi-mood-grid" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;">
+                                <!-- Populated dynamically from MochiEngine.MOODS -->
+                            </div>
+                        </div>
+
+                        <div class="oled-preview-bezel" style="width: 320px; padding: 10px;">
+                            <div style="font-family: var(--font-heading); font-size: 12px; color: #9ca3af; letter-spacing: 1px;">ESP32 128×64 OLED PREVIEW</div>
+                            <canvas id="mochi-quiz-oled-preview" width="256" height="128" style="width: 256px; height: 128px; image-rendering: pixelated; border: 2px solid #222; background: #000;"></canvas>
+                            <div class="profile-mode-tabs" style="width: 100%;">
+                                <button type="button" class="profile-mode-btn active" id="btn-mochi-view-idle">IDLE SCREEN</button>
+                                <button type="button" class="profile-mode-btn" id="btn-mochi-view-qr">ON QR SCREEN</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Right: Inspiration Drop Zone + Extracted Traits + 3D PBR Shader Controls -->
+                    <div style="display: flex; flex-direction: column; gap: 11px;">
+                        <div id="mochi-quiz-error" class="auth-error" style="display: none; margin-bottom: 0;"></div>
+
+                        <div id="mochi-drop-zone" class="upload-zone" style="padding: 18px 14px; min-height: 98px; margin: 0;">
+                            <div class="upload-icon" style="font-size: 26px; margin-bottom: 2px;">🖼️</div>
+                            <h3 style="font-size: 17px; margin-bottom: 3px;">Drop Inspiration Character Image</h3>
+                            <p style="font-size: 12.5px; margin: 0;">or <span class="browse-link">Browse PNG / JPG / WebP</span> — extracts palette, headgear &amp; vibe</p>
+                            <input type="file" id="mochi-file-input" accept="image/*" style="display: none;">
+                        </div>
+
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                            <div>
+                                <label for="mochi-char-name" style="font-size: 12px; color: #ddd; display: block; margin-bottom: 3px;">Mochi Name (OLED)</label>
+                                <input type="text" id="mochi-char-name" class="input-text" maxlength="12" placeholder="e.g. GOJO, JOKER" style="padding: 7px 10px; font-size: 13.5px;">
+                            </div>
+                            <div>
+                                <label style="font-size: 12px; color: #ddd; display: block; margin-bottom: 3px;">Extracted Character Palette</label>
+                                <div style="display: flex; gap: 8px; align-items: center;">
+                                    <input type="color" id="mochi-col-primary" value="#e60012" class="color-picker" title="Helmet Primary" style="height: 34px; width: 42px;">
+                                    <input type="color" id="mochi-col-secondary" value="#1d2230" class="color-picker" title="Trim & Ears" style="height: 34px; width: 42px;">
+                                    <input type="color" id="mochi-col-glow" value="#00f0ff" class="color-picker" title="OLED Visor Glow" style="height: 34px; width: 42px;">
+                                    <span style="font-size: 11px; color: #888;">Helmet · Trim · Glow</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Inspired Mochi Traits (Auto-extracted, tweakable) -->
+                        <div style="background: #0b0b0b; border: 2px solid #333; padding: 11px 13px; display: flex; flex-direction: column; gap: 8px;">
+                            <div style="font-family: var(--font-heading); font-size: 13.5px; color: #fff; letter-spacing: 0.8px;">🎨 INSPIRED MOCHI TRAITS (AUTO-DETECTED &amp; TWEAKABLE)</div>
+                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                                <div>
+                                    <label for="mochi-sel-top" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Helmet Top / Ears</label>
+                                    <select id="mochi-sel-top" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
+                                </div>
+                                <div>
+                                    <label for="mochi-sel-visor" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Visor Shape</label>
+                                    <select id="mochi-sel-visor" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
+                                </div>
+                                <div>
+                                    <label for="mochi-sel-eyes" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Signature OLED Eyes</label>
+                                    <select id="mochi-sel-eyes" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
+                                </div>
+                                <div>
+                                    <label for="mochi-sel-emblem" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Helmet / Cheek Emblem</label>
+                                    <select id="mochi-sel-emblem" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
+                                </div>
+                            </div>
+                            <div>
+                                <label for="mochi-sel-aura" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Floating Aura Particles</label>
+                                <select id="mochi-sel-aura" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
+                            </div>
+                        </div>
+
+                        <!-- 3D PBR Shader Lighting Controls -->
+                        <div style="background: #0b0b0b; border: 2px solid #333; padding: 11px 13px; display: flex; flex-direction: column; gap: 8px;">
+                            <div style="font-family: var(--font-heading); font-size: 13.5px; color: #fff; letter-spacing: 0.8px;">✨ 3D PBR SHADER &amp; LIGHTING</div>
+                            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;">
+                                <div>
+                                    <label for="mochi-shader-rim" style="font-size: 11.5px; color: #ccc;">Rim Glow: <span id="val-mochi-rim">125</span>%</label>
+                                    <input type="range" id="mochi-shader-rim" min="0" max="240" value="125" class="slider">
+                                </div>
+                                <div>
+                                    <label for="mochi-shader-gloss" style="font-size: 11.5px; color: #ccc;">Gloss: <span id="val-mochi-gloss">100</span>%</label>
+                                    <input type="range" id="mochi-shader-gloss" min="0" max="200" value="100" class="slider">
+                                </div>
+                                <div>
+                                    <label for="mochi-shader-bloom" style="font-size: 11.5px; color: #ccc;">Visor Bloom: <span id="val-mochi-bloom">115</span>%</label>
+                                    <input type="range" id="mochi-shader-bloom" min="30" max="220" value="115" class="slider">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; flex-wrap: wrap;">
+                    <button type="button" class="btn btn-secondary" id="btn-close-mochi-quiz">CANCEL</button>
+                    <button type="button" class="btn btn-secondary" id="btn-mochi-save" style="border-color: #38bdf8; color: #e0f2fe;">💾 SAVE MY MOCHI</button>
+                    <button type="button" class="btn btn-primary" id="btn-mochi-save-and-sync">⚡ SAVE &amp; SYNC TO ESP32</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Live QR Scan Approval Modal -->
+        <div class="modal-backdrop" id="scan-alert-overlay" style="display: none; align-items: center; justify-content: center; z-index: 1200;">
+            <div class="modal-content scan-alert-card" style="background: var(--pn); padding: 26px 28px; max-width: 470px; width: 92%;">
+                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
+                    <span class="scan-pulse-dot"></span>
+                    <h3 style="margin: 0; color: white; font-family: var(--font-heading); font-size: 26px; transform: skew(-5deg); text-shadow: 2px 2px 0 var(--red);">
+                        🔔 QR CODE SCANNED!
+                    </h3>
+                </div>
+
+                <p style="color: #e5e5e5; font-size: 14.5px; margin-bottom: 6px;">
+                    Someone just scanned your KeyChain QR (<strong id="scan-alert-device">Mobile Scanner</strong>).
+                </p>
+                <p style="color: #aaaaaa; font-size: 13px; margin-bottom: 18px;">
+                    Choose which page to show on their phone right now:
+                </p>
+
+                <div id="scan-alert-error" class="auth-error" style="display: none;"></div>
+
+                <div style="display: flex; flex-direction: column; gap: 10px;">
+                    <button type="button" class="btn btn-primary btn-full" id="btn-scan-share-professional" style="padding: 12px 16px; justify-content: space-between;">
+                        <span>💼 SHARE PROFESSIONAL PAGE</span>
+                        <span id="scan-pro-badge" style="font-size: 11px; opacity: 0.9;">READY</span>
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-full" id="btn-scan-share-personal" style="padding: 12px 16px; justify-content: space-between; border-color: #38bdf8; color: #e0f2fe;">
+                        <span>✨ SHARE PERSONAL PAGE</span>
+                        <span id="scan-personal-badge" style="font-size: 11px; opacity: 0.9;">READY</span>
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-full" id="btn-scan-deny" style="padding: 11px 16px; border-color: #666; color: #ccc;">
+                        🚫 DON'T SHARE AT ALL
+                    </button>
+                </div>
+            </div>
+        </div>
         
     </div>
 
     <!-- Load App Scripts -->
     <script src="{{ url_for('static', filename='js/cropper.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/qrcode.js') }}?v=1"></script>
-    <script src="{{ url_for('static', filename='js/esp32.js') }}?v=1"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=output_v4"></script>
+    <script src="{{ url_for('static', filename='js/mochi.js') }}?v=3"></script>
+    <script src="{{ url_for('static', filename='js/esp32.js') }}?v=5"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=output_v8"></script>
 </body>
 </html>

@@ -5,11 +5,13 @@ import json
 import socket
 import sqlite3
 import base64
-from datetime import datetime, timezone
+import secrets
+from datetime import datetime, timezone, timedelta
 from functools import wraps
 from flask import Flask, render_template, request, jsonify, session, Response, abort
 from werkzeug.security import generate_password_hash, check_password_hash
 from PIL import Image, ImageOps
+from mochi_pipeline import inspire_dasai_mochi, TOP_STYLES, VISOR_STYLES, EYE_STYLES, EMBLEM_STYLES, AURA_STYLES
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, 'data')
@@ -41,8 +43,9 @@ app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB for canvas payloads
 
 def get_db():
     os.makedirs(DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA journal_mode=WAL')
     conn.execute('PRAGMA foreign_keys = ON')
     return conn
 
@@ -61,14 +64,82 @@ def init_db():
         conn.execute('''
             CREATE TABLE IF NOT EXISTS pages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER UNIQUE NOT NULL,
-                slug TEXT UNIQUE NOT NULL,
+                user_id INTEGER NOT NULL,
+                profile_type TEXT NOT NULL DEFAULT 'personal',
+                slug TEXT NOT NULL,
                 title TEXT NOT NULL,
                 subtitle TEXT NOT NULL DEFAULT '',
+                contact_name TEXT NOT NULL DEFAULT '',
+                contact_phone TEXT NOT NULL DEFAULT '',
+                contact_email TEXT NOT NULL DEFAULT '',
                 image_data TEXT NOT NULL,
                 hotspots_json TEXT NOT NULL,
                 canvas_state_json TEXT NOT NULL,
                 qr_label TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                UNIQUE(user_id, profile_type),
+                UNIQUE(slug, profile_type),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        ''')
+
+        # Migrate legacy single-profile `pages` table if needed
+        cols = {row['name'] for row in conn.execute('PRAGMA table_info(pages)').fetchall()}
+        if 'profile_type' not in cols:
+            conn.execute('''
+                CREATE TABLE pages_v2 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    profile_type TEXT NOT NULL DEFAULT 'personal',
+                    slug TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    subtitle TEXT NOT NULL DEFAULT '',
+                    contact_name TEXT NOT NULL DEFAULT '',
+                    contact_phone TEXT NOT NULL DEFAULT '',
+                    contact_email TEXT NOT NULL DEFAULT '',
+                    image_data TEXT NOT NULL,
+                    hotspots_json TEXT NOT NULL,
+                    canvas_state_json TEXT NOT NULL,
+                    qr_label TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(user_id, profile_type),
+                    UNIQUE(slug, profile_type),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                )
+            ''')
+            conn.execute('''
+                INSERT INTO pages_v2 (
+                    id, user_id, profile_type, slug, title, subtitle,
+                    contact_name, contact_phone, contact_email,
+                    image_data, hotspots_json, canvas_state_json, qr_label, updated_at
+                )
+                SELECT
+                    id, user_id, 'personal', slug, title, subtitle,
+                    '', '', '',
+                    image_data, hotspots_json, canvas_state_json, qr_label, updated_at
+                FROM pages
+            ''')
+            conn.execute('DROP TABLE pages')
+            conn.execute('ALTER TABLE pages_v2 RENAME TO pages')
+
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS scan_requests (
+                id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                choice TEXT DEFAULT NULL,
+                scanner_info TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                decided_at TEXT DEFAULT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS companions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER UNIQUE NOT NULL,
+                answers_json TEXT NOT NULL,
+                dna_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
@@ -79,8 +150,16 @@ def init_db():
 init_db()
 
 
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
 def utc_now_iso():
-    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    return utc_now().strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def parse_iso(ts):
+    return datetime.strptime(ts, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
 
 
 def normalize_username(raw):
@@ -92,12 +171,18 @@ def normalize_username(raw):
     return cleaned
 
 
+def normalize_profile_type(raw):
+    if isinstance(raw, str) and raw.strip().lower() == 'professional':
+        return 'professional'
+    return 'personal'
+
+
 def sanitize_redirect_url(url):
     if not isinstance(url, str):
         return '#'
     trimmed = url.strip()
     lowered = trimmed.lower()
-    if lowered.startswith(('http://', 'https://', 'mailto:')):
+    if lowered.startswith(('http://', 'https://', 'mailto:', '/api/contact.vcf?')):
         return trimmed
     return '#'
 
@@ -122,6 +207,19 @@ def get_lan_ip():
     return '127.0.0.1'
 
 
+def summarize_scanner_ua(ua):
+    if not ua:
+        return 'Mobile QR Scanner'
+    u = ua.lower()
+    if 'iphone' in u or 'ipad' in u:
+        return 'iPhone / iPad Camera'
+    if 'android' in u:
+        return 'Android Phone Camera'
+    if 'windows' in u or 'macintosh' in u or 'linux' in u:
+        return 'Desktop Browser'
+    return 'Mobile QR Scanner'
+
+
 def get_current_user():
     uid = session.get('user_id')
     if not uid:
@@ -133,20 +231,44 @@ def get_current_user():
         ).fetchone()
 
 
-def get_page_summary(conn, user_id):
+def get_pages_summary_map(conn, user_id):
+    rows = conn.execute(
+        'SELECT profile_type, slug, title, subtitle, contact_name, contact_phone, contact_email, qr_label, updated_at '
+        'FROM pages WHERE user_id = ?',
+        (user_id,)
+    ).fetchall()
+    result = {'personal': None, 'professional': None}
+    for row in rows:
+        ptype = row['profile_type']
+        if ptype in result:
+            result[ptype] = {
+                'profile_type': ptype,
+                'slug': row['slug'],
+                'title': row['title'],
+                'subtitle': row['subtitle'],
+                'contact_name': row['contact_name'],
+                'contact_phone': row['contact_phone'],
+                'contact_email': row['contact_email'],
+                'qr_label': row['qr_label'],
+                'updated_at': row['updated_at'],
+                'page_path': f"/u/{row['slug']}"
+            }
+    return result
+
+
+def get_companion_for_user(conn, user_id):
     row = conn.execute(
-        'SELECT slug, title, subtitle, qr_label, updated_at FROM pages WHERE user_id = ?',
+        'SELECT dna_json, updated_at FROM companions WHERE user_id = ?',
         (user_id,)
     ).fetchone()
     if not row:
         return None
+    mochi = json.loads(row['dna_json'])
+    if not isinstance(mochi, dict) or 'helmet_primary' not in mochi:
+        return None
     return {
-        'slug': row['slug'],
-        'title': row['title'],
-        'subtitle': row['subtitle'],
-        'qr_label': row['qr_label'],
-        'updated_at': row['updated_at'],
-        'page_path': f"/u/{row['slug']}"
+        'mochi': mochi,
+        'updated_at': row['updated_at']
     }
 
 
@@ -188,7 +310,6 @@ def fallback_remove_background(img):
     visited = [[False] * w for _ in range(h)]
     queue = deque()
 
-    # Seed from border pixels
     for x in range(w):
         queue.append((x, 0))
         queue.append((x, h - 1))
@@ -214,6 +335,103 @@ def fallback_remove_background(img):
                     visited[ny][nx] = True
                     queue.append((nx, ny))
     return img
+
+
+def clean_vcard_value(val):
+    if not val:
+        return ''
+    return re.sub(r'[\r\n]+', ' ', str(val)).strip()
+
+
+def build_vcard_text(user_row, page_row, hotspots, page_url):
+    fn = clean_vcard_value(page_row['contact_name'] or page_row['title'] or user_row['display_name'] or user_row['username'])
+    phone = clean_vcard_value(page_row['contact_phone'])
+    email = clean_vcard_value(page_row['contact_email'])
+
+    if not phone:
+        for h in hotspots:
+            if (h.get('platform') or '').lower() == 'whatsapp' and h.get('handle'):
+                phone = clean_vcard_value(h['handle'])
+                break
+
+    if not email:
+        for h in hotspots:
+            if (h.get('platform') or '').lower() == 'email' and h.get('handle'):
+                email = clean_vcard_value(h['handle'])
+                break
+
+    lines = [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        f'FN:{fn}',
+        f'N:{fn};;;;',
+        f"TITLE:{'Professional Keychain' if page_row['profile_type'] == 'professional' else 'Personal Keychain'}"
+    ]
+    if phone:
+        lines.append(f'TEL;TYPE=CELL:{phone}')
+    if email:
+        lines.append(f'EMAIL;TYPE=INTERNET:{email}')
+    if page_url:
+        lines.append(f'URL:{clean_vcard_value(page_url)}')
+
+    notes = []
+    for h in hotspots:
+        label = clean_vcard_value(h.get('label') or h.get('platform') or 'LINK')
+        handle = clean_vcard_value(h.get('handle') or '')
+        rurl = clean_vcard_value(h.get('redirect_url') or '')
+        if handle:
+            notes.append(f'{label}: {handle}')
+        if rurl and rurl.startswith(('http://', 'https://')):
+            lines.append(f'URL:{rurl}')
+
+    if notes:
+        lines.append('NOTE:' + ' | '.join(notes))
+    lines.append('END:VCARD')
+    return '\r\n'.join(lines) + '\r\n'
+
+
+def resolve_authorized_page(username):
+    """Authorize access to a user's published page via approved scan_id or owner preview."""
+    slug = username.strip().lower()
+    scan_id = request.args.get('scan', '').strip()
+    preview_mode = request.args.get('preview', '').strip().lower()
+
+    with get_db() as conn:
+        user_row = conn.execute(
+            'SELECT id, username, display_name FROM users WHERE username = ?',
+            (slug,)
+        ).fetchone()
+        if not user_row:
+            return None
+
+        profile_type = None
+        if preview_mode in ('personal', 'professional'):
+            viewer = get_current_user()
+            if viewer and viewer['id'] == user_row['id']:
+                profile_type = preview_mode
+        elif scan_id:
+            scan_row = conn.execute(
+                'SELECT id, user_id, status, choice FROM scan_requests WHERE id = ?',
+                (scan_id,)
+            ).fetchone()
+            if (
+                scan_row
+                and scan_row['user_id'] == user_row['id']
+                and scan_row['status'] == 'approved'
+                and scan_row['choice'] in ('personal', 'professional')
+            ):
+                profile_type = scan_row['choice']
+
+        if not profile_type:
+            return None
+
+        page_row = conn.execute(
+            'SELECT * FROM pages WHERE user_id = ? AND profile_type = ?',
+            (user_row['id'], profile_type)
+        ).fetchone()
+        if not page_row:
+            return None
+        return user_row, page_row
 
 
 @app.route('/')
@@ -271,6 +489,7 @@ def api_auth_register():
             'username': username,
             'display_name': display_name[:60]
         },
+        'pages': {'personal': None, 'professional': None},
         'page': None
     })
 
@@ -293,7 +512,8 @@ def api_auth_login():
             return jsonify({'error': 'Invalid username or password.'}), 401
 
         session['user_id'] = user['id']
-        page = get_page_summary(conn, user['id'])
+        pages_map = get_pages_summary_map(conn, user['id'])
+        companion = get_companion_for_user(conn, user['id'])
 
     return jsonify({
         'authenticated': True,
@@ -302,7 +522,9 @@ def api_auth_login():
             'username': user['username'],
             'display_name': user['display_name']
         },
-        'page': page
+        'pages': pages_map,
+        'page': pages_map['personal'] or pages_map['professional'],
+        'companion': companion
     })
 
 
@@ -318,7 +540,8 @@ def api_auth_me():
     if not user:
         return jsonify({'authenticated': False})
     with get_db() as conn:
-        page = get_page_summary(conn, user['id'])
+        pages_map = get_pages_summary_map(conn, user['id'])
+        companion = get_companion_for_user(conn, user['id'])
     return jsonify({
         'authenticated': True,
         'user': {
@@ -326,26 +549,145 @@ def api_auth_me():
             'username': user['username'],
             'display_name': user['display_name']
         },
-        'page': page
+        'pages': pages_map,
+        'page': pages_map['personal'] or pages_map['professional'],
+        'companion': companion
     })
+
+
+@app.route('/api/mochi/generate', methods=['POST'])
+def api_mochi_generate():
+    try:
+        data = request.get_json(silent=True) or {}
+        image_data = data.get('image', '')
+        if not isinstance(image_data, str) or ',' not in image_data:
+            return jsonify({'error': 'Valid character image data URL is required.'}), 400
+
+        _, encoded = image_data.split(',', 1)
+        img_bytes = base64.b64decode(encoded)
+        input_image = Image.open(io.BytesIO(img_bytes))
+
+        name = re.sub(r'[|\r\n]+', ' ', str(data.get('name') or 'MOCHI')).strip()[:12].upper() or 'MOCHI'
+
+        def _lazy_rembg():
+            fn = get_rembg()
+            return (fn if fn else None), REMBG_SESSION
+
+        mochi = inspire_dasai_mochi(
+            input_image,
+            name=name,
+            get_remove_fn=_lazy_rembg,
+            fallback_fn=fallback_remove_background
+        )
+        return jsonify({'ok': True, 'mochi': mochi})
+    except Exception as e:
+        print(f'Error in api_mochi_generate: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/companion', methods=['GET', 'POST'])
+@login_required
+def api_companion(user):
+    if request.method == 'GET':
+        with get_db() as conn:
+            comp = get_companion_for_user(conn, user['id'])
+        if not comp:
+            return jsonify({'exists': False})
+        return jsonify({'exists': True, **comp})
+
+    data = request.get_json(silent=True) or {}
+    mochi = data.get('mochi')
+    if not isinstance(mochi, dict):
+        return jsonify({'error': 'Inspired Dasai Mochi object is required.'}), 400
+
+    def clean_hex(val, default):
+        s = str(val or default).strip()
+        return s if re.fullmatch(r'#[0-9a-fA-F]{6}', s) else default
+
+    def clamp_int(val, lo, hi, default=0):
+        try:
+            return max(lo, min(hi, int(val)))
+        except (TypeError, ValueError):
+            return default
+
+    clean_name = re.sub(r'[|\r\n]+', ' ', str(mochi.get('name') or user['username'])).strip()[:12].upper() or 'MOCHI'
+    clean_seed = re.sub(r'[^0-9a-fA-F]', '', str(mochi.get('seed') or '7A3F'))[:4].upper() or '7A3F'
+    top_style = clamp_int(mochi.get('top_style'), 0, len(TOP_STYLES) - 1, 0)
+    visor_style = clamp_int(mochi.get('visor_style'), 0, len(VISOR_STYLES) - 1, 0)
+    eye_style = clamp_int(mochi.get('eye_style'), 0, len(EYE_STYLES) - 1, 0)
+    emblem = clamp_int(mochi.get('emblem'), 0, len(EMBLEM_STYLES) - 1, 0)
+    aura = clamp_int(mochi.get('aura'), 0, len(AURA_STYLES) - 1, 0)
+
+    thumb = mochi.get('inspiration_thumb', '')
+    if not (isinstance(thumb, str) and thumb.startswith('data:image/png;base64,') and len(thumb) < 250000):
+        thumb = ''
+
+    shader = mochi.get('shader') if isinstance(mochi.get('shader'), dict) else {}
+    clean_mochi = {
+        'name': clean_name,
+        'seed': clean_seed,
+        'helmet_primary': clean_hex(mochi.get('helmet_primary'), '#e60012'),
+        'helmet_secondary': clean_hex(mochi.get('helmet_secondary'), '#1c1f2b'),
+        'visor_glow': clean_hex(mochi.get('visor_glow'), '#00e5ff'),
+        'top_style': top_style,
+        'visor_style': visor_style,
+        'eye_style': eye_style,
+        'emblem': emblem,
+        'aura': aura,
+        'inspiration_thumb': thumb,
+        'shader': {
+            'rim': float(shader.get('rim', 1.25)),
+            'gloss': float(shader.get('gloss', 1.0)),
+            'visorBloom': float(shader.get('visorBloom', 1.15))
+        },
+        'labels': {
+            'top': TOP_STYLES[top_style],
+            'visor': VISOR_STYLES[visor_style],
+            'eyes': EYE_STYLES[eye_style],
+            'emblem': EMBLEM_STYLES[emblem],
+            'aura': AURA_STYLES[aura]
+        }
+    }
+
+    now = utc_now_iso()
+    with get_db() as conn:
+        conn.execute('''
+            INSERT INTO companions (user_id, answers_json, dna_json, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                answers_json = excluded.answers_json,
+                dna_json = excluded.dna_json,
+                updated_at = excluded.updated_at
+        ''', (user['id'], '[]', json.dumps(clean_mochi), now))
+        conn.commit()
+
+    return jsonify({'ok': True, 'mochi': clean_mochi, 'updated_at': now})
 
 
 @app.route('/api/pages/mine')
 @login_required
 def api_pages_mine(user):
+    profile_type = normalize_profile_type(request.args.get('profile_type', 'personal'))
     with get_db() as conn:
         row = conn.execute(
-            'SELECT slug, title, subtitle, qr_label, hotspots_json, canvas_state_json, updated_at FROM pages WHERE user_id = ?',
-            (user['id'],)
+            'SELECT profile_type, slug, title, subtitle, contact_name, contact_phone, contact_email, '
+            'qr_label, hotspots_json, canvas_state_json, updated_at '
+            'FROM pages WHERE user_id = ? AND profile_type = ?',
+            (user['id'], profile_type)
         ).fetchone()
     if not row:
-        return jsonify({'exists': False})
+        return jsonify({'exists': False, 'profile_type': profile_type})
     return jsonify({
         'exists': True,
+        'profile_type': row['profile_type'],
         'page': {
+            'profile_type': row['profile_type'],
             'slug': row['slug'],
             'title': row['title'],
             'subtitle': row['subtitle'],
+            'contact_name': row['contact_name'],
+            'contact_phone': row['contact_phone'],
+            'contact_email': row['contact_email'],
             'qr_label': row['qr_label'],
             'hotspots': json.loads(row['hotspots_json']),
             'canvas_state': json.loads(row['canvas_state_json']),
@@ -359,12 +701,17 @@ def api_pages_mine(user):
 @login_required
 def api_pages_save(user):
     data = request.get_json(silent=True) or {}
+    profile_type = normalize_profile_type(data.get('profile_type', 'personal'))
     image_data = data.get('image_data', '')
     if not isinstance(image_data, str) or not image_data.startswith('data:image/png;base64,'):
         return jsonify({'error': 'Valid PNG image_data is required.'}), 400
 
-    title = (data.get('title') or user['display_name'] or user['username']).strip()[:80]
+    default_title = f"{user['display_name'] or user['username']} ({profile_type.title()})"
+    title = (data.get('title') or default_title).strip()[:80]
     subtitle = (data.get('subtitle') or '').strip()[:160]
+    contact_name = (data.get('contact_name') or '').strip()[:80]
+    contact_phone = (data.get('contact_phone') or '').strip()[:40]
+    contact_email = (data.get('contact_email') or '').strip()[:100]
     qr_label = (data.get('qr_label') or f"@{user['username']}").strip()[:24]
 
     raw_hotspots = data.get('hotspots') or []
@@ -399,12 +746,19 @@ def api_pages_save(user):
 
     with get_db() as conn:
         conn.execute('''
-            INSERT INTO pages (user_id, slug, title, subtitle, image_data, hotspots_json, canvas_state_json, qr_label, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
+            INSERT INTO pages (
+                user_id, profile_type, slug, title, subtitle,
+                contact_name, contact_phone, contact_email,
+                image_data, hotspots_json, canvas_state_json, qr_label, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, profile_type) DO UPDATE SET
                 slug = excluded.slug,
                 title = excluded.title,
                 subtitle = excluded.subtitle,
+                contact_name = excluded.contact_name,
+                contact_phone = excluded.contact_phone,
+                contact_email = excluded.contact_email,
                 image_data = excluded.image_data,
                 hotspots_json = excluded.hotspots_json,
                 canvas_state_json = excluded.canvas_state_json,
@@ -412,9 +766,13 @@ def api_pages_save(user):
                 updated_at = excluded.updated_at
         ''', (
             user['id'],
+            profile_type,
             slug,
             title,
             subtitle,
+            contact_name,
+            contact_phone,
+            contact_email,
             image_data,
             json.dumps(sanitized_hotspots),
             json.dumps(canvas_state),
@@ -422,16 +780,131 @@ def api_pages_save(user):
             now
         ))
         conn.commit()
+        pages_map = get_pages_summary_map(conn, user['id'])
 
     return jsonify({
         'ok': True,
+        'profile_type': profile_type,
+        'pages': pages_map,
+        'page': pages_map[profile_type]
+    })
+
+
+@app.route('/api/scans/pending')
+@login_required
+def api_scans_pending(user):
+    cutoff = (utc_now() - timedelta(seconds=120)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    with get_db() as conn:
+        # Expire stale pending requests automatically
+        conn.execute(
+            "UPDATE scan_requests SET status = 'denied', choice = 'deny', decided_at = ? "
+            "WHERE user_id = ? AND status = 'pending' AND created_at < ?",
+            (utc_now_iso(), user['id'], cutoff)
+        )
+        rows = conn.execute(
+            "SELECT id, scanner_info, created_at FROM scan_requests "
+            "WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 5",
+            (user['id'],)
+        ).fetchall()
+        pages_map = get_pages_summary_map(conn, user['id'])
+        conn.commit()
+
+    return jsonify({
+        'pending': [
+            {
+                'scan_id': r['id'],
+                'scanner_info': r['scanner_info'],
+                'created_at': r['created_at']
+            }
+            for r in rows
+        ],
+        'has_personal': pages_map['personal'] is not None,
+        'has_professional': pages_map['professional'] is not None
+    })
+
+
+@app.route('/api/scans/<scan_id>/decide', methods=['POST'])
+@login_required
+def api_scans_decide(user, scan_id):
+    data = request.get_json(silent=True) or {}
+    choice = (data.get('choice') or '').strip().lower()
+    if choice not in ('personal', 'professional', 'deny'):
+        return jsonify({'error': 'choice must be personal, professional, or deny.'}), 400
+
+    with get_db() as conn:
+        scan = conn.execute(
+            'SELECT id, user_id, status FROM scan_requests WHERE id = ?',
+            (scan_id,)
+        ).fetchone()
+        if not scan or scan['user_id'] != user['id']:
+            return jsonify({'error': 'Scan request not found.'}), 404
+
+        if choice in ('personal', 'professional'):
+            page = conn.execute(
+                'SELECT id FROM pages WHERE user_id = ? AND profile_type = ?',
+                (user['id'], choice)
+            ).fetchone()
+            if not page:
+                return jsonify({'error': f'You have not published your {choice} page yet.'}), 400
+            new_status = 'approved'
+        else:
+            new_status = 'denied'
+
+        conn.execute(
+            'UPDATE scan_requests SET status = ?, choice = ?, decided_at = ? WHERE id = ?',
+            (new_status, choice, utc_now_iso(), scan_id)
+        )
+        conn.commit()
+
+    return jsonify({'ok': True, 'scan_id': scan_id, 'status': new_status, 'choice': choice})
+
+
+@app.route('/api/scans/<scan_id>/status')
+def api_scans_status(scan_id):
+    with get_db() as conn:
+        scan = conn.execute(
+            'SELECT sr.*, u.username, u.display_name '
+            'FROM scan_requests sr JOIN users u ON u.id = sr.user_id '
+            'WHERE sr.id = ?',
+            (scan_id,)
+        ).fetchone()
+        if not scan:
+            return jsonify({'status': 'denied'}), 404
+
+        if scan['status'] == 'pending':
+            age = (utc_now() - parse_iso(scan['created_at'])).total_seconds()
+            if age > 120:
+                conn.execute(
+                    "UPDATE scan_requests SET status = 'denied', choice = 'deny', decided_at = ? WHERE id = ?",
+                    (utc_now_iso(), scan_id)
+                )
+                conn.commit()
+                return jsonify({'status': 'denied'})
+            return jsonify({'status': 'pending'})
+
+        if scan['status'] != 'approved' or scan['choice'] not in ('personal', 'professional'):
+            return jsonify({'status': 'denied'})
+
+        page = conn.execute(
+            'SELECT profile_type, slug, title, subtitle, hotspots_json, updated_at '
+            'FROM pages WHERE user_id = ? AND profile_type = ?',
+            (scan['user_id'], scan['choice'])
+        ).fetchone()
+        if not page:
+            return jsonify({'status': 'denied'})
+
+    hotspots = json.loads(page['hotspots_json'])
+    return jsonify({
+        'status': 'approved',
+        'profile_type': page['profile_type'],
         'page': {
-            'slug': slug,
-            'title': title,
-            'subtitle': subtitle,
-            'qr_label': qr_label,
-            'updated_at': now,
-            'page_path': f'/u/{slug}'
+            'title': page['title'],
+            'slug': page['slug'],
+            'owner_name': scan['display_name'] or scan['username'],
+            'profile_type': page['profile_type'],
+            'updated_at': page['updated_at'],
+            'image_url': f"/u/{page['slug']}/image.png?scan={scan_id}&v={page['updated_at']}",
+            'hotspots': hotspots
         }
     })
 
@@ -439,44 +912,68 @@ def api_pages_save(user):
 @app.route('/u/<username>')
 def public_user_page(username):
     slug = username.strip().lower()
+    preview_mode = request.args.get('preview', '').strip().lower()
+
     with get_db() as conn:
-        row = conn.execute('''
-            SELECT p.slug, p.title, p.subtitle, p.hotspots_json, p.qr_label, p.updated_at,
-                   u.username, u.display_name
-            FROM pages p
-            JOIN users u ON u.id = p.user_id
-            WHERE p.slug = ?
-        ''', (slug,)).fetchone()
+        user_row = conn.execute(
+            'SELECT id, username, display_name FROM users WHERE username = ?',
+            (slug,)
+        ).fetchone()
+        if not user_row:
+            return render_template('public_page.html', mode='not_found', requested_username=slug), 404
 
-    if not row:
-        return render_template('public_page.html', not_found=True, requested_username=slug), 404
+        # Owner preview shortcut (when clicking MY PAGE from inside studio)
+        if preview_mode in ('personal', 'professional'):
+            viewer = get_current_user()
+            if viewer and viewer['id'] == user_row['id']:
+                page_row = conn.execute(
+                    'SELECT profile_type, slug, title, hotspots_json, updated_at '
+                    'FROM pages WHERE user_id = ? AND profile_type = ?',
+                    (user_row['id'], preview_mode)
+                ).fetchone()
+                if not page_row:
+                    return render_template('public_page.html', mode='not_found', requested_username=slug), 404
+                return render_template(
+                    'public_page.html',
+                    mode='approved',
+                    username=user_row['username'],
+                    display_name=user_row['display_name'],
+                    page={
+                        'title': page_row['title'],
+                        'slug': page_row['slug'],
+                        'owner_name': user_row['display_name'] or user_row['username'],
+                        'profile_type': page_row['profile_type'],
+                        'image_url': f"/u/{page_row['slug']}/image.png?preview={preview_mode}&v={page_row['updated_at']}",
+                        'hotspots': json.loads(page_row['hotspots_json'])
+                    }
+                )
 
-    hotspots = json.loads(row['hotspots_json'])
+        # Every real QR scan creates a pending scan request so the owner's app pops up the choice
+        scan_id = secrets.token_urlsafe(16)
+        scanner_info = summarize_scanner_ua(request.headers.get('User-Agent', ''))
+        conn.execute(
+            'INSERT INTO scan_requests (id, user_id, status, scanner_info, created_at) VALUES (?, ?, ?, ?, ?)',
+            (scan_id, user_row['id'], 'pending', scanner_info, utc_now_iso())
+        )
+        conn.commit()
+
     return render_template(
         'public_page.html',
-        not_found=False,
-        page={
-            'slug': row['slug'],
-            'title': row['title'],
-            'subtitle': row['subtitle'],
-            'qr_label': row['qr_label'],
-            'updated_at': row['updated_at'],
-            'username': row['username'],
-            'display_name': row['display_name']
-        },
-        hotspots=hotspots
+        mode='pending',
+        scan_id=scan_id,
+        username=user_row['username'],
+        display_name=user_row['display_name']
     )
 
 
 @app.route('/u/<username>/image.png')
 def public_user_image(username):
-    slug = username.strip().lower()
-    with get_db() as conn:
-        row = conn.execute('SELECT image_data FROM pages WHERE slug = ?', (slug,)).fetchone()
-    if not row or not row['image_data']:
-        abort(404)
+    resolved = resolve_authorized_page(username)
+    if not resolved:
+        abort(403)
+    _, page_row = resolved
 
-    data_url = row['image_data']
+    data_url = page_row['image_data']
     if ',' not in data_url:
         abort(500)
     _, encoded = data_url.split(',', 1)
@@ -485,6 +982,35 @@ def public_user_image(username):
         img_bytes,
         mimetype='image/png',
         headers={'Cache-Control': 'no-store, max-age=0'}
+    )
+
+
+@app.route('/api/contact.vcf')
+def api_contact_vcard():
+    phone = clean_vcard_value(request.args.get('phone', ''))[:40]
+    name = clean_vcard_value(request.args.get('name', ''))[:80] or 'KeyChain Contact'
+    if not phone:
+        abort(400)
+    lines = [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        f'FN:{name}',
+        f'N:{name};;;;',
+        f'TEL;TYPE=CELL,VOICE:{phone}',
+        'END:VCARD'
+    ]
+    vcf_text = '\r\n'.join(lines) + '\r\n'
+    safe_filename = re.sub(r'[^a-zA-Z0-9_-]+', '_', name).strip('_') or 'contact'
+    ua = (request.headers.get('User-Agent') or '').lower()
+    is_ios = any(tok in ua for tok in ('iphone', 'ipad', 'ipod'))
+    disposition = 'inline' if is_ios else 'attachment'
+    return Response(
+        vcf_text,
+        mimetype='text/vcard; charset=utf-8',
+        headers={
+            'Content-Disposition': f'{disposition}; filename="{safe_filename}.vcf"',
+            'Cache-Control': 'no-store, max-age=0'
+        }
     )
 
 
@@ -522,4 +1048,4 @@ def api_cutout():
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
-    app.run(host='0.0.0.0', port=port, debug=False)
+    app.run(host='0.0.0.0', port=port, debug=False, threaded=True)
