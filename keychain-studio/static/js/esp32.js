@@ -1,19 +1,30 @@
-// ESP32 Web Serial Controller & Live 128x64 OLED (QR + Dasai Mochi) Preview
+// ESP32 Dual-Transport Controller (USB Web Serial + Web Bluetooth BLE) & Live 0.96" 128x64 OLED Preview
+
+const BLE_NUS_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const BLE_NUS_RX      = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const BLE_NUS_TX      = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 
 class ESP32SyncController {
     constructor(appController) {
         this.app = appController;
+        this.transport = null; // 'serial' | 'ble' | null
         this.port = null;
         this.reader = null;
         this.writer = null;
         this.readLoopDone = null;
+        this.bleDevice = null;
+        this.bleRxChar = null;
+        this.bleTxChar = null;
+        this._bleEncoder = new TextEncoder();
+        this._bleDecoder = new TextDecoder();
         this.isConnected = false;
         this.networkInfo = null;
         this.pendingAckResolve = null;
         this.pendingAckTimeout = null;
         this.rxBuffer = '';
         this.previewMode = 'qr'; // 'qr' | 'idle'
-        this.previewTimer = null;
+        this.previewRaf = null;
+        this._lastPreviewMs = 0;
         this.cachedQrUrl = null;
         this.cachedQrObj = null;
 
@@ -40,6 +51,7 @@ class ESP32SyncController {
         if (btnCloseBottom) btnCloseBottom.onclick = () => this.closeModal();
 
         const btnConnect = document.getElementById('btn-esp-connect');
+        const btnConnectBle = document.getElementById('btn-esp-connect-ble');
         const btnDisconnect = document.getElementById('btn-esp-disconnect');
         const btnPush = document.getElementById('btn-esp-push-qr');
         const btnUseLan = document.getElementById('btn-esp-use-lan');
@@ -51,6 +63,7 @@ class ESP32SyncController {
         const btnEditMochi = document.getElementById('btn-esp-edit-mochi');
 
         if (btnConnect) btnConnect.onclick = () => this.connect();
+        if (btnConnectBle) btnConnectBle.onclick = () => this.connectBLE();
         if (btnDisconnect) btnDisconnect.onclick = () => this.disconnect();
         if (btnPush) btnPush.onclick = () => this.pushQR();
         if (btnUseLan) btnUseLan.onclick = () => this.applyDefaultUrl('lan');
@@ -126,11 +139,13 @@ class ESP32SyncController {
 
     updateActiveMochiSummary() {
         const el = document.getElementById('esp-active-mochi-label');
-        if (!el || !window.MochiEngine) return;
+        if (!el) return;
         const mochi = this.app.getCompanionMochi();
-        const topName = window.MochiEngine.TRAIT_LABELS.top[mochi.top_style | 0] || 'Mochi';
-        const eyeName = window.MochiEngine.TRAIT_LABELS.eyes[mochi.eye_style | 0] || '';
-        el.textContent = `${mochi.name} · ${topName} · ${eyeName}`;
+        if (mochi && mochi.oled_idle_open_b64) {
+            el.textContent = `${mochi.name} · 2D Blinking + Happy Character Ready`;
+        } else {
+            el.textContent = 'No character uploaded yet (Default Mochi)';
+        }
     }
 
     async openModal() {
@@ -140,7 +155,8 @@ class ESP32SyncController {
 
         const supportBanner = document.getElementById('esp-serial-unsupported');
         if (supportBanner) {
-            supportBanner.style.display = ('serial' in navigator) ? 'none' : 'block';
+            const hasAny = ('serial' in navigator) || ('bluetooth' in navigator);
+            supportBanner.style.display = hasAny ? 'none' : 'block';
         }
 
         const warnNotPublished = document.getElementById('esp-publish-warning');
@@ -171,14 +187,19 @@ class ESP32SyncController {
 
     startPreviewAnimation() {
         this.stopPreviewAnimation();
-        this.renderOledPreview();
-        this.previewTimer = setInterval(() => this.renderOledPreview(), 80);
+        const tick = (now) => {
+            this.previewRaf = requestAnimationFrame(tick);
+            if (document.hidden || now - this._lastPreviewMs < 55) return;
+            this._lastPreviewMs = now;
+            this.renderOledPreview();
+        };
+        this.previewRaf = requestAnimationFrame(tick);
     }
 
     stopPreviewAnimation() {
-        if (this.previewTimer) {
-            clearInterval(this.previewTimer);
-            this.previewTimer = null;
+        if (this.previewRaf) {
+            cancelAnimationFrame(this.previewRaf);
+            this.previewRaf = null;
         }
     }
 
@@ -193,6 +214,7 @@ class ESP32SyncController {
     updateConnectionUI(statusText = null, isErr = false) {
         const badge = document.getElementById('esp-status-badge');
         const btnConnect = document.getElementById('btn-esp-connect');
+        const btnConnectBle = document.getElementById('btn-esp-connect-ble');
         const btnDisconnect = document.getElementById('btn-esp-disconnect');
         const btnPush = document.getElementById('btn-esp-push-qr');
 
@@ -203,12 +225,14 @@ class ESP32SyncController {
                 badge.textContent = statusText || 'ERROR';
             } else if (this.isConnected) {
                 badge.classList.add('connected');
-                badge.textContent = statusText || 'CONNECTED (USB SERIAL)';
+                const modeLbl = this.transport === 'ble' ? 'CONNECTED (BLE)' : 'CONNECTED (USB SERIAL)';
+                badge.textContent = statusText || modeLbl;
             } else {
                 badge.textContent = statusText || 'DISCONNECTED';
             }
         }
         if (btnConnect) btnConnect.disabled = this.isConnected || !('serial' in navigator);
+        if (btnConnectBle) btnConnectBle.disabled = this.isConnected || !('bluetooth' in navigator);
         if (btnDisconnect) btnDisconnect.disabled = !this.isConnected;
         if (btnPush) btnPush.disabled = !this.isConnected;
     }
@@ -221,11 +245,14 @@ class ESP32SyncController {
         if (!canvas || !urlInput) return;
 
         const mochi = this.app.getCompanionMochi();
+        const tint = this.app.mochiOledTint || 'white';
 
         if (this.previewMode === 'idle' && window.MochiEngine) {
-            window.MochiEngine.renderOledIdle(canvas, mochi, Date.now(), 0);
+            window.MochiEngine.renderOledIdle(canvas, mochi, Date.now(), 0, tint);
             if (metaEl) {
-                metaEl.textContent = `Idle Dasai Mochi: ${mochi.name} · Touch GPIO 4 for QR`;
+                metaEl.textContent = mochi && mochi.oled_idle_open_b64
+                    ? `0.96" OLED (128×64) Blinking: ${mochi.name} · Touch GPIO 4 for QR`
+                    : 'Click "UPLOAD CHARACTER" to drop your character image';
                 metaEl.style.color = '#9ca3af';
             }
             return;
@@ -240,7 +267,7 @@ class ESP32SyncController {
                 this.cachedQrUrl = url;
             }
             if (window.MochiEngine && this.cachedQrObj) {
-                window.MochiEngine.renderOledWithQR(canvas, mochi, this.cachedQrObj, label, Date.now());
+                window.MochiEngine.renderOledWithQR(canvas, mochi, this.cachedQrObj, label, Date.now(), 0, tint);
                 const n = this.cachedQrObj.size;
                 const scale = n <= 30 ? 2 : 1;
                 if (metaEl) {
@@ -279,6 +306,7 @@ class ESP32SyncController {
             this.port.readable.pipeTo(textDecoder.readable);
             this.reader = textDecoder.readable.getReader();
 
+            this.transport = 'serial';
             this.isConnected = true;
             this.rxBuffer = '';
             this.updateConnectionUI();
@@ -292,9 +320,61 @@ class ESP32SyncController {
                 }
             }, 1400);
         } catch (err) {
+            this.transport = null;
             this.isConnected = false;
             this.updateConnectionUI('CONNECTION FAILED', true);
-            this.log(`Error connecting: ${err.message}`);
+            this.log(`Error connecting USB: ${err.message}`);
+        }
+    }
+
+    async connectBLE() {
+        if (!('bluetooth' in navigator)) {
+            this.app.showToast('Use Chrome on Android or Desktop for Bluetooth (BLE) sync.');
+            return;
+        }
+        try {
+            this.updateConnectionUI('SCANNING BLE...');
+            this.bleDevice = await navigator.bluetooth.requestDevice({
+                filters: [{ services: [BLE_NUS_SERVICE] }, { namePrefix: 'KeyChain' }],
+                optionalServices: [BLE_NUS_SERVICE]
+            });
+            this.bleDevice.addEventListener('gattserverdisconnected', () => {
+                if (this.transport === 'ble' && this.isConnected) {
+                    this.isConnected = false;
+                    this.transport = null;
+                    this.updateConnectionUI('BLE DISCONNECTED');
+                    this.log('Bluetooth connection closed.');
+                }
+            });
+
+            const server = await this.bleDevice.gatt.connect();
+            const service = await server.getPrimaryService(BLE_NUS_SERVICE);
+            this.bleRxChar = await service.getCharacteristic(BLE_NUS_RX);
+            this.bleTxChar = await service.getCharacteristic(BLE_NUS_TX);
+
+            await this.bleTxChar.startNotifications();
+            this.bleTxChar.addEventListener('characteristicvaluechanged', (ev) => {
+                const chunk = this._bleDecoder.decode(ev.target.value);
+                this.rxBuffer += chunk;
+                const lines = this.rxBuffer.split(/\r?\n/);
+                this.rxBuffer = lines.pop() || '';
+                for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (trimmed) this.handleSerialLine(trimmed);
+                }
+            });
+
+            this.transport = 'ble';
+            this.isConnected = true;
+            this.rxBuffer = '';
+            this.updateConnectionUI('CONNECTED (BLE)');
+            this.log(`BLE connected to ${this.bleDevice.name || 'KeyChain-Mochi'}.`);
+            await this.sendLine('PING');
+        } catch (err) {
+            this.transport = null;
+            this.isConnected = false;
+            this.updateConnectionUI('BLE FAILED', true);
+            this.log(`Error connecting BLE: ${err.message}`);
         }
     }
 
@@ -340,10 +420,25 @@ class ESP32SyncController {
     }
 
     async sendLine(line) {
-        if (!this.writer || !this.isConnected) {
+        if (!this.isConnected) {
             throw new Error('ESP32 is not connected');
         }
         this.log(`PC -> ${line}`);
+        if (this.transport === 'ble') {
+            if (!this.bleRxChar) throw new Error('BLE characteristic not ready');
+            const payload = this._bleEncoder.encode(line + '\n');
+            // Split into 20-byte ATT-safe packets so every phone & ESP32 BLE stack accepts it reliably
+            for (let i = 0; i < payload.length; i += 20) {
+                const slice = payload.slice(i, i + 20);
+                if (this.bleRxChar.writeValueWithoutResponse) {
+                    await this.bleRxChar.writeValueWithoutResponse(slice);
+                } else {
+                    await this.bleRxChar.writeValue(slice);
+                }
+            }
+            return;
+        }
+        if (!this.writer) throw new Error('USB Serial writer not ready');
         await this.writer.write(line + '\n');
     }
 
@@ -365,6 +460,25 @@ class ESP32SyncController {
                 reject(err);
             }
         });
+    }
+
+    async sendChunkedBitmap(slot, name, b64Data) {
+        const safeName = String(name || 'MOCHI').replace(/[|\r\n]+/g, ' ').trim().slice(0, 12) || 'MOCHI';
+        const beginAck = await this.sendAndWaitAck(`BMP_BEGIN|${slot}|${safeName}`, 4000);
+        clearTimeout(this.pendingAckTimeout);
+        if (!beginAck.ok) throw new Error(beginAck.error || `BMP_BEGIN ${slot} timed out`);
+
+        const chunkSize = 96;
+        for (let i = 0; i < b64Data.length; i += chunkSize) {
+            const slice = b64Data.slice(i, i + chunkSize);
+            const ack = await this.sendAndWaitAck(`BMP_CHUNK|${slice}`, 3000);
+            clearTimeout(this.pendingAckTimeout);
+            if (!ack.ok) throw new Error(ack.error || `BMP_CHUNK ${slot} failed`);
+        }
+
+        const endAck = await this.sendAndWaitAck('BMP_END', 5000);
+        clearTimeout(this.pendingAckTimeout);
+        if (!endAck.ok) throw new Error(endAck.error || `BMP_END ${slot} timed out`);
     }
 
     async pushQR() {
@@ -392,7 +506,7 @@ class ESP32SyncController {
                 await this.app.publishCurrentPage({ silentIfUnchanged: true });
             }
 
-            this.updateConnectionUI('SYNCING QR + MOCHI...');
+            this.updateConnectionUI('SYNCING QR...');
             const qrAck = await this.sendAndWaitAck(`SET_QR|${safeUrl}|${label}`);
             clearTimeout(this.pendingAckTimeout);
             if (!qrAck.ok && !qrAck.timeout) {
@@ -400,19 +514,47 @@ class ESP32SyncController {
                 return;
             }
 
-            if (window.MochiEngine) {
-                const mochi = this.app.getCompanionMochi();
-                const cmd = window.MochiEngine.toSerialCommand(mochi);
-                const mAck = await this.sendAndWaitAck(cmd);
-                clearTimeout(this.pendingAckTimeout);
-                if (!mAck.ok && !mAck.timeout) {
-                    this.app.showToast('ESP32 rejected Mochi: ' + mAck.error);
-                    return;
+            const mochi = this.app.getCompanionMochi();
+            if (mochi && mochi.oled_idle_open_b64) {
+                const bank = Array.isArray(mochi.oled_frames_b64) ? mochi.oled_frames_b64 : [];
+                if (bank.length === 36 || bank.length === 25 || bank.length === 16) {
+                    const total = bank.length;
+                    for (let i = 0; i < total; i++) {
+                        const slot = `F${String(i).padStart(2, '0')}`;
+                        this.updateConnectionUI(`UPLOADING POSE ${i + 1}/${total}...`);
+                        await this.sendChunkedBitmap(slot, mochi.name, bank[i]);
+                    }
+                    if (mochi.oled_mini_open_b64) {
+                        this.updateConnectionUI('UPLOADING QR PEEP...');
+                        await this.sendChunkedBitmap('MINI_OPEN', mochi.name, mochi.oled_mini_open_b64);
+                    }
+                    if (mochi.oled_mini_blink_b64 && mochi.oled_mini_blink_b64 !== mochi.oled_mini_open_b64) {
+                        await this.sendChunkedBitmap('MINI_BLINK', mochi.name, mochi.oled_mini_blink_b64);
+                    }
+                } else {
+                    this.updateConnectionUI('UPLOADING AI CHIBI PET...');
+                    await this.sendChunkedBitmap('IDLE_OPEN', mochi.name, mochi.oled_idle_open_b64);
+                    if (mochi.oled_idle_happy_b64 && mochi.oled_idle_happy_b64 !== mochi.oled_idle_open_b64) {
+                        await this.sendChunkedBitmap('IDLE_HAPPY', mochi.name, mochi.oled_idle_happy_b64);
+                    }
+                    if (mochi.oled_idle_dizzy_b64 && mochi.oled_idle_dizzy_b64 !== mochi.oled_idle_open_b64) {
+                        await this.sendChunkedBitmap('IDLE_DIZZY', mochi.name, mochi.oled_idle_dizzy_b64);
+                    }
+                    if (mochi.oled_idle_comfort_b64 && mochi.oled_idle_comfort_b64 !== mochi.oled_idle_open_b64) {
+                        await this.sendChunkedBitmap('IDLE_COMFORT', mochi.name, mochi.oled_idle_comfort_b64);
+                    }
+                    if (mochi.oled_mini_open_b64) {
+                        await this.sendChunkedBitmap('MINI_OPEN', mochi.name, mochi.oled_mini_open_b64);
+                    }
                 }
+                const bb = mochi.char_bbox || { x: 32, y: 1, w: 64, h: 63 };
+                await this.sendAndWaitAck(`SET_META|${bb.x}|${bb.y}|${bb.w}|${bb.h}`, 3000).catch(() => {});
+                clearTimeout(this.pendingAckTimeout);
+                await this.sendLine('SET_MOOD|5|3000').catch(() => {});
             }
 
-            this.updateConnectionUI('SYNCED QR + MOCHI ✓');
-            this.app.showToast('⚡ Synced QR & Inspired Dasai Mochi to ESP32!');
+            this.updateConnectionUI('SYNCED QR + ALIVE MOCHI ✓');
+            this.app.showToast('⚡ Synced QR & Alive Character Mochi to ESP32!');
         } catch (err) {
             this.updateConnectionUI('SEND FAILED', true);
             this.log(`Send error: ${err.message}`);
@@ -421,7 +563,15 @@ class ESP32SyncController {
 
     async disconnect() {
         this.isConnected = false;
+        const prevTransport = this.transport;
+        this.transport = null;
         try {
+            if (prevTransport === 'ble' && this.bleDevice && this.bleDevice.gatt && this.bleDevice.gatt.connected) {
+                this.bleDevice.gatt.disconnect();
+            }
+            this.bleDevice = null;
+            this.bleRxChar = null;
+            this.bleTxChar = null;
             if (this.reader) {
                 await this.reader.cancel().catch(() => {});
                 this.reader.releaseLock();

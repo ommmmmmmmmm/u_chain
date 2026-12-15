@@ -39,7 +39,7 @@
                 <a class="btn btn-secondary btn-header-sm" id="btn-header-my-page" href="#" target="_blank" style="display: none;" title="Open my published public page">MY PAGE ↗</a>
                 <button class="btn btn-secondary btn-header-sm" id="btn-open-auth" title="Log in or Sign up">LOGIN</button>
                 <button class="btn btn-secondary btn-header-sm" id="btn-header-logout" style="display: none;" title="Log out">LOGOUT</button>
-                <button class="btn btn-secondary btn-header-sm" id="btn-open-mochi-quiz" title="Drop a character image to forge a shaded 3D Mochi + ESP32 OLED companion">👾 MY MOCHI</button>
+                <button class="btn btn-secondary btn-header-sm" id="btn-open-mochi-quiz" title="Drop a character image to animate it as your blinking Mochi companion">👾 MY MOCHI</button>
                 <button class="btn btn-primary btn-header-sm" id="btn-open-esp32-modal" title="Connect ESP32 OLED via USB">⚡ ESP32</button>
                 <button class="btn btn-secondary btn-icon" id="btn-undo" title="Undo" disabled>↩</button>
                 <button class="btn btn-secondary btn-icon" id="btn-redo" title="Redo" disabled>↪</button>
@@ -733,9 +733,10 @@
                             <input type="text" id="esp-oled-label" class="input-text" maxlength="24" placeholder="@username">
                         </div>
 
-                        <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px;">
-                            <button type="button" class="btn btn-secondary" id="btn-esp-connect">1. CONNECT ESP32 (USB)</button>
-                            <button type="button" class="btn btn-primary" id="btn-esp-push-qr" disabled>2. SYNC QR + MOCHI TO ESP32</button>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px;">
+                            <button type="button" class="btn btn-secondary" id="btn-esp-connect">1. CONNECT USB</button>
+                            <button type="button" class="btn btn-secondary" id="btn-esp-connect-ble" style="border-color: #38bdf8; color: #e0f2fe;">📶 BLUETOOTH (BLE)</button>
+                            <button type="button" class="btn btn-primary" id="btn-esp-push-qr" disabled>2. SYNC QR + MOCHI</button>
                             <button type="button" class="btn btn-secondary" id="btn-esp-disconnect" disabled>DISCONNECT</button>
                         </div>
 
@@ -759,128 +760,104 @@
             </div>
         </div>
 
-        <!-- Character-Inspired 3D PBR Dasai Mochi Forge Modal -->
+        <!-- Simple 0.96" OLED Pet Companion Modal -->
         <div class="modal-backdrop" id="mochi-quiz-overlay" style="display: none; align-items: center; justify-content: center; z-index: 1120;">
-            <div class="modal-content" style="background: var(--pn); padding: 20px 24px; max-width: 980px; width: 96%; max-height: 95vh; display: flex; flex-direction: column; overflow: hidden;">
+            <div class="modal-content" style="background: var(--pn); padding: 20px 24px; max-width: 780px; width: 95%; max-height: 94vh; display: flex; flex-direction: column; overflow-y: auto;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                     <h3 style="margin: 0; color: white; font-family: var(--font-heading); font-size: 25px; transform: skew(-5deg); text-shadow: 2px 2px 0 var(--red);">
-                        👾 DASAI MOCHI FORGE (CHARACTER-INSPIRED 3D SHADER)
+                        👾 MY KEYCHAIN PET (0.96" OLED)
                     </h3>
                     <button id="btn-close-mochi-quiz-x" style="background: none; border: none; color: var(--fg); font-size: 28px; cursor: pointer; padding: 4px; line-height: 1; font-family: var(--font-heading);">&times;</button>
                 </div>
 
                 <p style="color: #cccccc; font-size: 13px; margin-bottom: 12px;">
-                    Drop any character image to inspire your custom 3D Dasai Mochi helmet, colors, visor glow, headgear, and expressive OLED face. Move your mouse over the 3D Mochi to tilt it and test feedback reactions below!
+                    <strong>Free AI Quality (Zero API Key):</strong> 1) Copy our <strong>5×5 (25-Pose)</strong> Chibi Prompt &amp; paste it + your character photo into free <strong>Gemini</strong> or <strong>ChatGPT</strong> → 2) Drop the generated <strong>5×5 Chibi Sheet</strong> below → 3) Put it on your ESP32!
                 </p>
 
-                <div style="display: grid; grid-template-columns: 340px 1fr; gap: 20px; overflow-y: auto; flex: 1; min-height: 0; padding-right: 4px;">
-                    <!-- Left: 3D SDF Raymarched PBR Dasai Mochi + Feedback Tester + 128x64 OLED Preview -->
-                    <div style="display: flex; flex-direction: column; gap: 10px; align-items: center;">
-                        <div style="position: relative; width: 320px; height: 300px; border: 3px solid var(--fg); box-shadow: 6px 6px 0 var(--red), 10px 10px 0 #000; background: #07080d; overflow: hidden;">
-                            <canvas id="mochi-webgl-canvas" width="320" height="300" style="width: 320px; height: 300px; display: block; cursor: grab;"></canvas>
-                            <div id="mochi-inspo-badge" style="display: none; position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,0.78); border: 2px solid var(--fg); padding: 3px; align-items: center; gap: 6px;">
-                                <img id="mochi-inspo-thumb" src="" alt="Inspiration" style="width: 34px; height: 34px; object-fit: contain; display: block;">
-                                <span style="font-family: var(--font-heading); font-size: 10px; color: #ddd; padding-right: 4px;">INSPO</span>
+                <div id="mochi-quiz-error" class="auth-error" style="display: none; margin-bottom: 10px;"></div>
+
+                <div style="display: grid; grid-template-columns: 1fr 396px; gap: 18px; align-items: start;">
+                    <!-- Left: Step 1 (Copy Prompt) + Step 2 (Drop Sheet + Submit + Progress Bar) -->
+                    <div style="display: flex; flex-direction: column; gap: 10px;">
+                        <div style="background: #0b0e14; border: 2px solid #243247; padding: 10px 12px; display: flex; flex-direction: column; gap: 7px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                                <span style="font-family: var(--font-heading); font-size: 13px; color: #7dd3fc; letter-spacing: 0.6px;">1. GENERATE YOUR 5×5 (25-POSE) CHIBI SHEET</span>
+                                <div style="display: flex; gap: 8px; font-size: 11px;">
+                                    <a href="https://gemini.google.com" target="_blank" rel="noopener" style="color: #38bdf8; text-decoration: underline;">Gemini ↗</a>
+                                    <a href="https://chatgpt.com" target="_blank" rel="noopener" style="color: #38bdf8; text-decoration: underline;">ChatGPT ↗</a>
+                                </div>
+                            </div>
+                            <button type="button" class="btn btn-secondary btn-full" id="btn-mochi-copy-prompt" style="border-color: #38bdf8; color: #e0f2fe; padding: 8px 12px; font-size: 12.5px;">
+                                📋 COPY MAGIC 5×5 (25-POSE) PROMPT
+                            </button>
+                            <div style="font-size: 11px; color: #94a3b8;">
+                                Paste this prompt + your character image in Gemini/ChatGPT, save the 5×5 sheet (3-frame blink, 2-frame wave, dance, cheer, love, petted, dizzy, sleepy, grieve…), and drop it below.
                             </div>
                         </div>
 
-                        <!-- Feedback / Emotion Preview Pills (Ready for future feedback triggers!) -->
-                        <div style="width: 320px; background: #0b0b0b; border: 2px solid #333; padding: 8px;">
-                            <div style="font-family: var(--font-heading); font-size: 11px; color: #9ca3af; letter-spacing: 0.8px; margin-bottom: 6px;">TEST FEEDBACK REACTIONS (8 MOODS)</div>
-                            <div id="mochi-mood-grid" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;">
-                                <!-- Populated dynamically from MochiEngine.MOODS -->
+                        <div id="mochi-drop-zone" class="upload-zone" style="padding: 16px 14px; min-height: 114px; margin: 0;">
+                            <div id="mochi-drop-placeholder">
+                                <div class="upload-icon" style="font-size: 28px; margin-bottom: 3px;">🖼️</div>
+                                <h3 style="font-size: 15.5px; margin-bottom: 3px;">2. Drop 5×5 Chibi Sheet</h3>
+                                <p style="font-size: 11.5px; margin: 0;">Auto-slices all 25 poses with seam-snapping · <span class="browse-link">Browse File</span></p>
                             </div>
+                            <div id="mochi-selected-preview-wrap" style="display: none; flex-direction: column; align-items: center; gap: 6px;">
+                                <img id="mochi-selected-preview" alt="Selected character" style="max-height: 86px; max-width: 100%; border: 2px solid #fff; background: #000;">
+                                <span id="mochi-selected-filename" style="font-size: 11.5px; color: #7dd3fc;">Image ready · Click Submit below</span>
+                            </div>
+                            <input type="file" id="mochi-file-input" accept="image/*" style="display: none;">
                         </div>
 
-                        <div class="oled-preview-bezel" style="width: 320px; padding: 10px;">
-                            <div style="font-family: var(--font-heading); font-size: 12px; color: #9ca3af; letter-spacing: 1px;">ESP32 128×64 OLED PREVIEW</div>
-                            <canvas id="mochi-quiz-oled-preview" width="256" height="128" style="width: 256px; height: 128px; image-rendering: pixelated; border: 2px solid #222; background: #000;"></canvas>
-                            <div class="profile-mode-tabs" style="width: 100%;">
-                                <button type="button" class="profile-mode-btn active" id="btn-mochi-view-idle">IDLE SCREEN</button>
-                                <button type="button" class="profile-mode-btn" id="btn-mochi-view-qr">ON QR SCREEN</button>
+                        <button type="button" class="btn btn-primary btn-full" id="btn-mochi-submit" disabled style="padding: 11px 16px; font-size: 14.5px;">
+                            ✨ SUBMIT IMAGE
+                        </button>
+
+                        <!-- Progress Bar -->
+                        <div id="mochi-progress-wrap" style="display: none; background: #0b0e14; border: 2px solid #243247; padding: 10px 12px;">
+                            <div style="display: flex; justify-content: space-between; font-size: 12px; color: #e2e8f0; margin-bottom: 6px;">
+                                <span id="mochi-progress-label">Sending image to AI...</span>
+                                <span id="mochi-progress-pct" style="color: #38bdf8; font-weight: 700;">0%</span>
+                            </div>
+                            <div style="width: 100%; height: 10px; background: #1e293b; overflow: hidden;">
+                                <div id="mochi-progress-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #e60012, #38bdf8); transition: width 0.25s ease;"></div>
                             </div>
                         </div>
                     </div>
 
-                    <!-- Right: Inspiration Drop Zone + Extracted Traits + 3D PBR Shader Controls -->
-                    <div style="display: flex; flex-direction: column; gap: 11px;">
-                        <div id="mochi-quiz-error" class="auth-error" style="display: none; margin-bottom: 0;"></div>
+                    <!-- Right: Live 0.96" OLED Pet Result + Petting / Comfort -->
+                    <div style="display: flex; flex-direction: column; gap: 10px; align-items: center;">
+                        <div style="width: 396px; background: #0d1017; border: 3px solid var(--fg); box-shadow: 6px 6px 0 var(--red), 10px 10px 0 #000; padding: 8px; display: flex; flex-direction: column; gap: 6px; align-items: center;">
+                            <div style="width: 100%; display: flex; justify-content: space-between; font-family: var(--font-heading); font-size: 11px; color: #9ca3af;">
+                                <span>📟 0.96" OLED PET PREVIEW</span>
+                                <span id="mochi-oled-res-badge" style="color: #38bdf8;">128×64</span>
+                            </div>
+                            <div style="position: relative; width: 384px; height: 192px; border: 2px solid #2b3140; background: #000; overflow: hidden;">
+                                <canvas id="mochi-2d-canvas" width="384" height="192" style="width: 384px; height: 192px; display: block; image-rendering: pixelated; cursor: pointer;" title="Click to pet!"></canvas>
+                                <div id="mochi-stage-empty" style="position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 16px; pointer-events: none; color: #888; background: rgba(0,0,0,0.75);">
+                                    <div style="font-size: 28px; margin-bottom: 4px;">👾</div>
+                                    <div style="font-size: 12.5px; color: #ddd;">Share an image &amp; click <strong>Submit Image</strong></div>
+                                </div>
+                            </div>
+                            <div style="width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                                <span id="mochi-pet-speech" style="font-size: 11.5px; color: #e2e8f0; font-style: italic;">"Hanging out with you ✨"</span>
+                                <span id="mochi-pet-bond" style="font-size: 11px; color: #f472b6; font-weight: 700;">♥ Bond 0</span>
+                            </div>
+                            <div style="width: 100%; display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;">
+                                <button type="button" class="btn btn-secondary btn-header-sm" id="btn-mochi-pet" style="border-color: #f472b6; color: #fce7f3; font-size: 10.5px;">🥰 PET</button>
+                                <button type="button" class="btn btn-secondary btn-header-sm" id="btn-mochi-smile" style="border-color: #fde047; color: #fef9c3; font-size: 10.5px;">😊 SMILE</button>
+                                <button type="button" class="btn btn-secondary btn-header-sm" id="btn-mochi-dizzy" style="border-color: #c084fc; color: #f3e8ff; font-size: 10.5px;">💫 SWING</button>
+                                <button type="button" class="btn btn-secondary btn-header-sm" id="btn-mochi-comfort" style="border-color: #38bdf8; color: #e0f2fe; font-size: 10.5px;">🫂 GRIEVE</button>
+                            </div>
 
-                        <div id="mochi-drop-zone" class="upload-zone" style="padding: 18px 14px; min-height: 98px; margin: 0;">
-                            <div class="upload-icon" style="font-size: 26px; margin-bottom: 2px;">🖼️</div>
-                            <h3 style="font-size: 17px; margin-bottom: 3px;">Drop Inspiration Character Image</h3>
-                            <p style="font-size: 12.5px; margin: 0;">or <span class="browse-link">Browse PNG / JPG / WebP</span> — extracts palette, headgear &amp; vibe</p>
-                            <input type="file" id="mochi-file-input" accept="image/*" style="display: none;">
-                        </div>
-
-                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                            <div>
-                                <label for="mochi-char-name" style="font-size: 12px; color: #ddd; display: block; margin-bottom: 3px;">Mochi Name (OLED)</label>
-                                <input type="text" id="mochi-char-name" class="input-text" maxlength="12" placeholder="e.g. GOJO, JOKER" style="padding: 7px 10px; font-size: 13.5px;">
-                            </div>
-                            <div>
-                                <label style="font-size: 12px; color: #ddd; display: block; margin-bottom: 3px;">Extracted Character Palette</label>
-                                <div style="display: flex; gap: 8px; align-items: center;">
-                                    <input type="color" id="mochi-col-primary" value="#e60012" class="color-picker" title="Helmet Primary" style="height: 34px; width: 42px;">
-                                    <input type="color" id="mochi-col-secondary" value="#1d2230" class="color-picker" title="Trim & Ears" style="height: 34px; width: 42px;">
-                                    <input type="color" id="mochi-col-glow" value="#00f0ff" class="color-picker" title="OLED Visor Glow" style="height: 34px; width: 42px;">
-                                    <span style="font-size: 11px; color: #888;">Helmet · Trim · Glow</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Inspired Mochi Traits (Auto-extracted, tweakable) -->
-                        <div style="background: #0b0b0b; border: 2px solid #333; padding: 11px 13px; display: flex; flex-direction: column; gap: 8px;">
-                            <div style="font-family: var(--font-heading); font-size: 13.5px; color: #fff; letter-spacing: 0.8px;">🎨 INSPIRED MOCHI TRAITS (AUTO-DETECTED &amp; TWEAKABLE)</div>
-                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                                <div>
-                                    <label for="mochi-sel-top" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Helmet Top / Ears</label>
-                                    <select id="mochi-sel-top" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
-                                </div>
-                                <div>
-                                    <label for="mochi-sel-visor" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Visor Shape</label>
-                                    <select id="mochi-sel-visor" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
-                                </div>
-                                <div>
-                                    <label for="mochi-sel-eyes" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Signature OLED Eyes</label>
-                                    <select id="mochi-sel-eyes" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
-                                </div>
-                                <div>
-                                    <label for="mochi-sel-emblem" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Helmet / Cheek Emblem</label>
-                                    <select id="mochi-sel-emblem" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
-                                </div>
-                            </div>
-                            <div>
-                                <label for="mochi-sel-aura" style="font-size: 11px; color: #aaa; display: block; margin-bottom: 2px;">Floating Aura Particles</label>
-                                <select id="mochi-sel-aura" class="input-select" style="padding: 6px 8px; font-size: 13px;"></select>
-                            </div>
-                        </div>
-
-                        <!-- 3D PBR Shader Lighting Controls -->
-                        <div style="background: #0b0b0b; border: 2px solid #333; padding: 11px 13px; display: flex; flex-direction: column; gap: 8px;">
-                            <div style="font-family: var(--font-heading); font-size: 13.5px; color: #fff; letter-spacing: 0.8px;">✨ 3D PBR SHADER &amp; LIGHTING</div>
-                            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;">
-                                <div>
-                                    <label for="mochi-shader-rim" style="font-size: 11.5px; color: #ccc;">Rim Glow: <span id="val-mochi-rim">125</span>%</label>
-                                    <input type="range" id="mochi-shader-rim" min="0" max="240" value="125" class="slider">
-                                </div>
-                                <div>
-                                    <label for="mochi-shader-gloss" style="font-size: 11.5px; color: #ccc;">Gloss: <span id="val-mochi-gloss">100</span>%</label>
-                                    <input type="range" id="mochi-shader-gloss" min="0" max="200" value="100" class="slider">
-                                </div>
-                                <div>
-                                    <label for="mochi-shader-bloom" style="font-size: 11.5px; color: #ccc;">Visor Bloom: <span id="val-mochi-bloom">115</span>%</label>
-                                    <input type="range" id="mochi-shader-bloom" min="30" max="220" value="115" class="slider">
-                                </div>
-                            </div>
+                            <!-- Dynamic 4x4 (16-Pose) / 2x2 Sliced Frames Grid -->
+                            <div id="mochi-frames-strip" style="display: none; width: 100%; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 2px; max-height: 188px; overflow-y: auto;"></div>
                         </div>
                     </div>
                 </div>
 
-                <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; flex-wrap: wrap;">
-                    <button type="button" class="btn btn-secondary" id="btn-close-mochi-quiz">CANCEL</button>
-                    <button type="button" class="btn btn-secondary" id="btn-mochi-save" style="border-color: #38bdf8; color: #e0f2fe;">💾 SAVE MY MOCHI</button>
-                    <button type="button" class="btn btn-primary" id="btn-mochi-save-and-sync">⚡ SAVE &amp; SYNC TO ESP32</button>
+                <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; flex-wrap: wrap;">
+                    <button type="button" class="btn btn-secondary" id="btn-close-mochi-quiz">CLOSE</button>
+                    <button type="button" class="btn btn-primary" id="btn-mochi-save-and-sync" disabled>⚡ PUT ON ESP32</button>
                 </div>
             </div>
         </div>
@@ -925,8 +902,8 @@
     <!-- Load App Scripts -->
     <script src="{{ url_for('static', filename='js/cropper.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/qrcode.js') }}?v=1"></script>
-    <script src="{{ url_for('static', filename='js/mochi.js') }}?v=3"></script>
-    <script src="{{ url_for('static', filename='js/esp32.js') }}?v=5"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=output_v8"></script>
+    <script src="{{ url_for('static', filename='js/mochi.js') }}?v=17"></script>
+    <script src="{{ url_for('static', filename='js/esp32.js') }}?v=14"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=output_v22"></script>
 </body>
 </html>

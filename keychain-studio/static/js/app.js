@@ -59,13 +59,14 @@ class AppController {
         this.activeScanId = null;
         this.handledScanIds = new Set();
 
-        // Character Image-to-Mochi Forge State
+        // 2D Animated Character Mochi Forge State
         this.companionMochi = null;
         this.mochiDraft = null;
         this.mochiSourceDataUrl = null;
         this.mochiPreviewMode = 'idle'; // 'idle' | 'qr'
         this.mochiPreviewTimer = null;
-        this.mochiWebGLStage = null;
+        this.mochi2DStage = null;
+        this.mochiActiveMood = 0;
         
         this.init();
     }
@@ -1496,151 +1497,137 @@ class AppController {
         }
     }
 
-    // ==========================================
-    // CHARACTER-INSPIRED 3D DASAI MOCHI FORGE
-    // ==========================================
+    // ========================================================
+    // 0.96" OLED (128x64) 1-BIT PIXEL-ART MOCHI FORGE
+    // ========================================================
 
     getCompanionMochi() {
-        if (this.companionMochi && this.companionMochi.helmet_primary) {
+        if (this.companionMochi && this.companionMochi.oled_idle_open_b64 && this.companionMochi.oled_idle_w === 128) {
             return this.companionMochi;
         }
-        const fallback = (this.currentUser && this.currentUser.username) || 'MOCHI';
-        return window.MochiEngine ? window.MochiEngine.defaultMochi(fallback) : {
-            name: 'MOCHI', seed: '7A3F', helmet_primary: '#e60012', helmet_secondary: '#1d2230', visor_glow: '#00f0ff',
-            top_style: 1, visor_style: 0, eye_style: 0, emblem: 0, aura: 0
-        };
+        return null;
     }
 
     setupMochiQuiz() {
         if (!window.MochiEngine) return;
         this.mochiActiveMood = 0;
+        this.mochiOledTint = 'white';
+        this.mochiPendingName = 'MOCHI';
 
         const btnOpen = document.getElementById('btn-open-mochi-quiz');
         const btnClose = document.getElementById('btn-close-mochi-quiz');
         const btnCloseX = document.getElementById('btn-close-mochi-quiz-x');
-        const btnSave = document.getElementById('btn-mochi-save');
+        const btnSubmit = document.getElementById('btn-mochi-submit');
+        const btnCopyPrompt = document.getElementById('btn-mochi-copy-prompt');
         const btnSaveSync = document.getElementById('btn-mochi-save-and-sync');
-        const btnIdle = document.getElementById('btn-mochi-view-idle');
-        const btnQr = document.getElementById('btn-mochi-view-qr');
         const dropZone = document.getElementById('mochi-drop-zone');
         const fileInput = document.getElementById('mochi-file-input');
-        const nameInput = document.getElementById('mochi-char-name');
+        const stageCanvas = document.getElementById('mochi-2d-canvas');
 
         if (btnOpen) btnOpen.onclick = () => this.openMochiQuiz();
         if (btnClose) btnClose.onclick = () => this.closeMochiQuiz();
         if (btnCloseX) btnCloseX.onclick = () => this.closeMochiQuiz();
-        if (btnSave) btnSave.onclick = () => this.saveCompanion(false);
         if (btnSaveSync) btnSaveSync.onclick = () => this.saveCompanion(true);
 
-        if (btnIdle) {
-            btnIdle.onclick = () => {
-                this.mochiPreviewMode = 'idle';
-                btnIdle.classList.add('active');
-                if (btnQr) btnQr.classList.remove('active');
-                this.renderMochiQuizCanvas();
+        if (btnCopyPrompt) {
+            const magicPrompt = [
+                'Create a detailed 5x5 pixel-art sprite sheet (25 equal square panels arranged in 5 rows by 5 columns with clean pure-black spacing between every character, NO grid lines, NO borders, NO text, NO labels, NO numbers) of the character in this image redrawn as an expressive, adorable 1-bit monochrome pixel-art chibi pet for a 128x64 0.96-inch OLED screen.',
+                'Style: pure pitch-black (#000000) background, crisp flat pure-white (#FFFFFF) fills with rich, sharp 1-pixel black manga ink details (distinct hair strands, bangs, eyelashes, nose dot, expressive mouths/smiles, cheek blush ticks, collar & sleeve folds) and pure-black outfits/glasses with crisp 1-pixel white rim outlines and lens highlights. Cute oversized chibi head, tiny stubby body, consistent character size and proportions in all 25 panels. Strictly pure black and pure white pixels only, zero gray, zero dithering.',
+                'Row 1 (left to right):',
+                '1. IDLE: Looking forward, detailed sparkling eyes (or iconic glasses with shine), tiny nose dot, gentle relaxed smile.',
+                '2. HALF BLINK: Same calm pose as #1 with eyelids halfway lowered.',
+                '3. BLINK: Same calm pose as #1 with both eyes peacefully closed in soft curved blink lines.',
+                '4. LOOK LEFT: Curious glance slightly left, slight head tilt, playful small smile.',
+                '5. LOOK RIGHT: Curious glance slightly right, slight head tilt, cheeky smile.',
+                'Row 2 (left to right):',
+                '6. WINK: Playful wink (one eye closed \'>\', one eye open), cute confident grin.',
+                '7. SMILE: Big joyful beaming open smile (:D), happy \'^ ^\' eyes, cute cheek blush marks.',
+                '8. LAUGH: Laughing happily with \'> <\' squeezed eyes, wide open laugh, joyful bouncy shoulders.',
+                '9. WAVE 1: Friendly greeting with one little hand raised waving tilted left and warm smile.',
+                '10. WAVE 2: Same friendly greeting with the raised waving hand tilted right.',
+                'Row 3 (left to right):',
+                '11. CHEER 1: Both little arms raised high cheering excitedly, sparkly eyes.',
+                '12. CHEER 2: Joyful mini-jump cheer pose with tiny stars around head.',
+                '13. SURPRISED: Big wide surprised eyes, tiny \'O\' mouth, shocked cute pose.',
+                '14. LOVE 1: Adoring heart-shaped eyes, rosy cheek blush ticks, sweet smile.',
+                '15. LOVE 2: Shy affectionate pose hugging self with heart eyes and tiny floating hearts.',
+                'Row 4 (left to right):',
+                '16. PETTED 1: Blissful purring face, cozy closed \'u u\' happy eyes, blush marks.',
+                '17. PETTED 2: Leaning happily into head pats with cute \':3\' cat smile and sparkles.',
+                '18. DANCE 1: Grooving dance pose leaning left with happy smirk and tiny music note.',
+                '19. DANCE 2: Grooving dance pose leaning right with joyful grin and tiny music note.',
+                '20. THINK: Curious head tilt, little hand on chin, pondering \'o\' mouth.',
+                'Row 5 (left to right):',
+                '21. DIZZY 1: Dizzy chibi leaning left with bold swirling \'@ @\' spiral eyes, squiggly mouth, tiny stars.',
+                '22. DIZZY 2: Dizzy chibi leaning right with swirling \'@ @\' eyes, woozy tongue-out mouth, orbiting stars.',
+                '23. SLEEPY: Drowsy half-closed eyes, tiny sleepy yawn.',
+                '24. ZZZ: Peaceful sleeping chibi with closed eyes, tiny sleep bubble and floating \'z\'.',
+                '25. GRIEVE/COMFORT: Deeply comforting chibi with big glistening teary eyes, falling teardrop, soft empathetic smile, holding a glowing white pixel heart.'
+            ].join('\n');
+            btnCopyPrompt.onclick = async () => {
+                try {
+                    await navigator.clipboard.writeText(magicPrompt);
+                    const old = btnCopyPrompt.textContent;
+                    btnCopyPrompt.textContent = '✅ COPIED! PASTE IN GEMINI / CHATGPT';
+                    setTimeout(() => { btnCopyPrompt.textContent = old; }, 2200);
+                    this.showToast('📋 Copied 5×5 (25-Pose) Chibi Prompt! Paste it + your character photo into Gemini or ChatGPT.');
+                } catch (e) {
+                    window.prompt('Copy this 5×5 Chibi Pet prompt:', magicPrompt);
+                }
             };
         }
-        if (btnQr) {
-            btnQr.onclick = () => {
-                this.mochiPreviewMode = 'qr';
-                btnQr.classList.add('active');
-                if (btnIdle) btnIdle.classList.remove('active');
-                this.renderMochiQuizCanvas();
+
+        if (btnSubmit) {
+            btnSubmit.onclick = () => {
+                if (!this.mochiSourceDataUrl) return;
+                this.generateMochiFromSource(this.mochiSourceDataUrl);
             };
         }
 
-        // Populate 8 interactive feedback mood tester buttons
-        const moodGrid = document.getElementById('mochi-mood-grid');
-        if (moodGrid && moodGrid.children.length === 0) {
-            window.MochiEngine.MOODS.forEach((m) => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'profile-mode-btn' + (m.id === 0 ? ' active' : '');
-                btn.style.fontSize = '10.5px';
-                btn.style.padding = '5px 4px';
-                btn.textContent = m.label;
-                btn.setAttribute('data-mochi-mood', String(m.id));
-                btn.onclick = () => {
-                    this.mochiActiveMood = m.id;
-                    moodGrid.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
-                    if (this.mochiWebGLStage) this.mochiWebGLStage.setMood(m.id);
-                    this.renderMochiQuizCanvas();
-                    if (this.esp32 && this.esp32.isConnected) {
-                        this.esp32.sendLine(`SET_MOOD|${m.id}`).catch(() => {});
-                    }
-                };
-                moodGrid.appendChild(btn);
-            });
+        const btnPet = document.getElementById('btn-mochi-pet');
+        const btnSmile = document.getElementById('btn-mochi-smile');
+        const btnDizzy = document.getElementById('btn-mochi-dizzy');
+        const btnComfort = document.getElementById('btn-mochi-comfort');
+        if (btnPet) {
+            btnPet.onclick = () => {
+                if (!this.mochi2DStage) return;
+                const res = this.mochi2DStage.pet();
+                const bondEl = document.getElementById('mochi-pet-bond');
+                if (bondEl) bondEl.textContent = `♥ Bond ${res.bond}`;
+                this.updatePetSpeechUI(9);
+                if (this.esp32 && this.esp32.isConnected) {
+                    this.esp32.sendLine('SET_MOOD|9|3000').catch(() => {});
+                }
+            };
         }
-
-        // Populate trait selectors
-        const populateSelect = (id, list, field) => {
-            const sel = document.getElementById(id);
-            if (!sel) return;
-            if (sel.options.length === 0) {
-                list.forEach((label, idx) => {
-                    const opt = document.createElement('option');
-                    opt.value = String(idx);
-                    opt.textContent = label;
-                    sel.appendChild(opt);
-                });
-            }
-            sel.onchange = () => {
-                if (!this.mochiDraft) this.mochiDraft = this.getCompanionMochi();
-                this.mochiDraft[field] = parseInt(sel.value, 10) || 0;
-                if (this.mochiWebGLStage) this.mochiWebGLStage.setMochi(this.mochiDraft);
-                this.renderMochiQuizCanvas();
+        if (btnSmile) {
+            btnSmile.onclick = () => {
+                if (!this.mochi2DStage) return;
+                this.mochi2DStage.trigger(1, 3000);
+                this.updatePetSpeechUI(1);
+                if (this.esp32 && this.esp32.isConnected) {
+                    this.esp32.sendLine('SET_MOOD|1|3000').catch(() => {});
+                }
             };
-        };
-        const L = window.MochiEngine.TRAIT_LABELS;
-        populateSelect('mochi-sel-top', L.top, 'top_style');
-        populateSelect('mochi-sel-visor', L.visor, 'visor_style');
-        populateSelect('mochi-sel-eyes', L.eyes, 'eye_style');
-        populateSelect('mochi-sel-emblem', L.emblem, 'emblem');
-        populateSelect('mochi-sel-aura', L.aura, 'aura');
-
-        // Color pickers
-        const bindColor = (id, field) => {
-            const el = document.getElementById(id);
-            if (!el) return;
-            el.oninput = () => {
-                if (!this.mochiDraft) this.mochiDraft = this.getCompanionMochi();
-                this.mochiDraft[field] = el.value;
-                if (this.mochiWebGLStage) this.mochiWebGLStage.setMochi(this.mochiDraft);
+        }
+        if (btnDizzy) {
+            btnDizzy.onclick = () => {
+                if (!this.mochi2DStage) return;
+                this.mochi2DStage.dizzy();
+                this.updatePetSpeechUI(10);
+                if (this.esp32 && this.esp32.isConnected) {
+                    this.esp32.sendLine('SET_MOOD|10|3200').catch(() => {});
+                }
             };
-        };
-        bindColor('mochi-col-primary', 'helmet_primary');
-        bindColor('mochi-col-secondary', 'helmet_secondary');
-        bindColor('mochi-col-glow', 'visor_glow');
-
-        // Shader sliders
-        const syncShader = () => {
-            if (!this.mochiDraft) this.mochiDraft = this.getCompanionMochi();
-            const rimEl = document.getElementById('mochi-shader-rim');
-            const glossEl = document.getElementById('mochi-shader-gloss');
-            const bloomEl = document.getElementById('mochi-shader-bloom');
-            const rim = rimEl ? parseInt(rimEl.value, 10) / 100 : 1.25;
-            const gloss = glossEl ? parseInt(glossEl.value, 10) / 100 : 1.0;
-            const visorBloom = bloomEl ? parseInt(bloomEl.value, 10) / 100 : 1.15;
-            const vr = document.getElementById('val-mochi-rim');
-            const vg = document.getElementById('val-mochi-gloss');
-            const vb = document.getElementById('val-mochi-bloom');
-            if (vr && rimEl) vr.textContent = rimEl.value;
-            if (vg && glossEl) vg.textContent = glossEl.value;
-            if (vb && bloomEl) vb.textContent = bloomEl.value;
-            this.mochiDraft.shader = { rim, gloss, visorBloom };
-            if (this.mochiWebGLStage) this.mochiWebGLStage.setMochi(this.mochiDraft);
-        };
-        ['mochi-shader-rim', 'mochi-shader-gloss', 'mochi-shader-bloom'].forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.oninput = syncShader;
-        });
-
-        if (nameInput) {
-            nameInput.oninput = () => {
-                if (!this.mochiDraft) this.mochiDraft = this.getCompanionMochi();
-                this.mochiDraft.name = nameInput.value.trim().toUpperCase().slice(0, 12) || 'MOCHI';
-                this.renderMochiQuizCanvas();
+        }
+        if (btnComfort) {
+            btnComfort.onclick = () => {
+                if (!this.mochi2DStage) return;
+                this.mochi2DStage.comfortMe();
+                this.updatePetSpeechUI(8);
+                if (this.esp32 && this.esp32.isConnected) {
+                    this.esp32.sendLine('SET_MOOD|8|6000').catch(() => {});
+                }
             };
         }
 
@@ -1666,10 +1653,74 @@ class AppController {
             });
         }
 
-        const glCanvas = document.getElementById('mochi-webgl-canvas');
-        if (glCanvas && window.MochiEngine.MochiWebGLStage) {
-            this.mochiWebGLStage = new window.MochiEngine.MochiWebGLStage(glCanvas);
+        if (stageCanvas && window.MochiEngine.Mochi2DStage) {
+            this.mochi2DStage = new window.MochiEngine.Mochi2DStage(stageCanvas);
+
+            // Spot-based petting: head = happy head-pats (9), chest/heart = grieve/comfort with you (8)
+            stageCanvas.addEventListener('click', (e) => {
+                if (!this.mochiDraft && !this.getCompanionMochi()) return;
+                const rect = stageCanvas.getBoundingClientRect();
+                const oledX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 128;
+                const oledY = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 64;
+                const res = this.mochi2DStage.petAt(oledX, oledY);
+                const bondEl = document.getElementById('mochi-pet-bond');
+                if (bondEl) bondEl.textContent = `♥ Bond ${res.bond}`;
+                this.updatePetSpeechUI(res.mood);
+                if (this.esp32 && this.esp32.isConnected) {
+                    this.esp32.sendLine(`SET_MOOD|${res.mood}|4000`).catch(() => {});
+                }
+            });
+
+            // Swing/shake mouse back-and-forth across the pet -> act dizzy!
+            let lastX = null;
+            let lastDir = 0;
+            let flips = 0;
+            let lastFlipAt = 0;
+            stageCanvas.addEventListener('mousemove', (e) => {
+                if (!this.mochiDraft && !this.getCompanionMochi()) return;
+                const now = performance.now();
+                if (now - lastFlipAt > 750) flips = 0;
+                if (lastX !== null) {
+                    const dx = e.clientX - lastX;
+                    if (Math.abs(dx) > 6) {
+                        const dir = dx > 0 ? 1 : -1;
+                        if (lastDir && dir !== lastDir) {
+                            flips += 1;
+                            lastFlipAt = now;
+                            if (flips >= 5) {
+                                flips = 0;
+                                this.mochi2DStage.dizzy();
+                                this.updatePetSpeechUI(10);
+                                if (this.esp32 && this.esp32.isConnected) {
+                                    this.esp32.sendLine('SET_MOOD|10|3200').catch(() => {});
+                                }
+                            }
+                        }
+                        lastDir = dir;
+                    }
+                }
+                lastX = e.clientX;
+            });
         }
+    }
+
+    setMochiProgress(visible, pct = 0, label = '') {
+        const wrap = document.getElementById('mochi-progress-wrap');
+        const bar = document.getElementById('mochi-progress-bar');
+        const lbl = document.getElementById('mochi-progress-label');
+        const pctEl = document.getElementById('mochi-progress-pct');
+        if (!wrap) return;
+        wrap.style.display = visible ? 'block' : 'none';
+        if (bar) bar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+        if (lbl && label) lbl.textContent = label;
+        if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
+    }
+
+    updatePetSpeechUI(moodId) {
+        const el = document.getElementById('mochi-pet-speech');
+        if (!el || !window.MochiEngine || !window.MochiEngine.PET_SPEECH) return;
+        const line = window.MochiEngine.PET_SPEECH[moodId] || window.MochiEngine.PET_SPEECH[0];
+        el.textContent = `"${line}"`;
     }
 
     openMochiQuiz() {
@@ -1677,22 +1728,22 @@ class AppController {
         const errBox = document.getElementById('mochi-quiz-error');
         if (!overlay || !window.MochiEngine) return;
         if (errBox) errBox.style.display = 'none';
+        this.setMochiProgress(false, 0, '');
 
-        this.mochiDraft = JSON.parse(JSON.stringify(this.getCompanionMochi()));
+        const existing = this.getCompanionMochi();
+        this.mochiDraft = existing ? JSON.parse(JSON.stringify(existing)) : null;
         this.applyMochiDraftToUI();
         overlay.style.display = 'flex';
 
-        if (this.mochiWebGLStage) {
-            this.mochiWebGLStage.setMood(this.mochiActiveMood || 0);
-            this.mochiWebGLStage.start();
+        if (this.mochi2DStage) {
+            this.mochi2DStage.setTint('white');
+            this.mochi2DStage.setViewMode('idle');
+            this.mochi2DStage.start();
         }
-        if (this.mochiPreviewTimer) clearInterval(this.mochiPreviewTimer);
-        this.renderMochiQuizCanvas();
-        this.mochiPreviewTimer = setInterval(() => this.renderMochiQuizCanvas(), 75);
     }
 
     closeMochiQuiz() {
-        if (this.mochiWebGLStage) this.mochiWebGLStage.stop();
+        if (this.mochi2DStage) this.mochi2DStage.stop();
         if (this.mochiPreviewTimer) {
             clearInterval(this.mochiPreviewTimer);
             this.mochiPreviewTimer = null;
@@ -1702,114 +1753,147 @@ class AppController {
     }
 
     applyMochiDraftToUI() {
-        const m = this.mochiDraft || this.getCompanionMochi();
-        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        const m = this.mochiDraft;
+        const emptyHint = document.getElementById('mochi-stage-empty');
+        const btnSaveSync = document.getElementById('btn-mochi-save-and-sync');
+        const badgeEl = document.getElementById('mochi-oled-res-badge');
+        const strip = document.getElementById('mochi-frames-strip');
 
-        setVal('mochi-char-name', m.name || 'MOCHI');
-        setVal('mochi-col-primary', m.helmet_primary || '#e60012');
-        setVal('mochi-col-secondary', m.helmet_secondary || '#1d2230');
-        setVal('mochi-col-glow', m.visor_glow || '#00f0ff');
-        setVal('mochi-sel-top', String(m.top_style | 0));
-        setVal('mochi-sel-visor', String(m.visor_style | 0));
-        setVal('mochi-sel-eyes', String(m.eye_style | 0));
-        setVal('mochi-sel-emblem', String(m.emblem | 0));
-        setVal('mochi-sel-aura', String(m.aura | 0));
-
-        const sh = m.shader || {};
-        const rimPct = Math.round((sh.rim !== undefined ? sh.rim : 1.25) * 100);
-        const glossPct = Math.round((sh.gloss !== undefined ? sh.gloss : 1.0) * 100);
-        const bloomPct = Math.round((sh.visorBloom !== undefined ? sh.visorBloom : 1.15) * 100);
-        setVal('mochi-shader-rim', rimPct);
-        setVal('mochi-shader-gloss', glossPct);
-        setVal('mochi-shader-bloom', bloomPct);
-        const vr = document.getElementById('val-mochi-rim');
-        const vg = document.getElementById('val-mochi-gloss');
-        const vb = document.getElementById('val-mochi-bloom');
-        if (vr) vr.textContent = String(rimPct);
-        if (vg) vg.textContent = String(glossPct);
-        if (vb) vb.textContent = String(bloomPct);
-
-        const inspoBadge = document.getElementById('mochi-inspo-badge');
-        const inspoThumb = document.getElementById('mochi-inspo-thumb');
-        if (inspoBadge && inspoThumb) {
-            if (m.inspiration_thumb) {
-                inspoThumb.src = m.inspiration_thumb;
-                inspoBadge.style.display = 'flex';
-            } else {
-                inspoBadge.style.display = 'none';
+        if (m && m.oled_idle_open_b64) {
+            if (emptyHint) emptyHint.style.display = 'none';
+            if (btnSaveSync) btnSaveSync.disabled = false;
+            const frameCount = (Array.isArray(m.oled_frames_b64) && m.oled_frames_b64.length) || (m.has_multi_ai_frames ? 4 : 1);
+            if (badgeEl) badgeEl.textContent = `${m.name || 'MOCHI'} · ${frameCount > 1 ? `${frameCount} POSES` : '128×64'}`;
+            if (this.mochi2DStage) {
+                this.mochi2DStage.loadMochi(m);
+            }
+            if (strip) {
+                const pngs = Array.isArray(m.frames_png) && m.frames_png.length > 1
+                    ? m.frames_png
+                    : (m.has_multi_ai_frames && m.frame_open_png
+                        ? [m.frame_open_png, m.frame_happy_png || m.frame_open_png, m.frame_dizzy_png || m.frame_open_png, m.frame_comfort_png || m.frame_open_png]
+                        : []);
+                const metas = Array.isArray(m.frame_meta) && m.frame_meta.length === pngs.length
+                    ? m.frame_meta
+                    : [
+                        { label: 'IDLE', mood: 0 },
+                        { label: 'SMILE', mood: 1 },
+                        { label: 'DIZZY', mood: 10 },
+                        { label: 'GRIEVE', mood: 8 }
+                    ];
+                if (pngs.length > 1) {
+                    strip.innerHTML = '';
+                    strip.style.gridTemplateColumns = pngs.length === 36 ? 'repeat(6, 1fr)' : (pngs.length === 25 ? 'repeat(5, 1fr)' : 'repeat(4, 1fr)');
+                    pngs.forEach((src, idx) => {
+                        const meta = metas[idx] || { label: `F${idx + 1}`, mood: 0 };
+                        const cell = document.createElement('button');
+                        cell.type = 'button';
+                        cell.title = `Preview ${meta.label}`;
+                        cell.style.cssText = 'text-align:center;background:#000;border:1px solid #334155;padding:2px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:1px;';
+                        cell.innerHTML = `<img src="${src}" alt="${meta.label}" style="width:100%;height:34px;object-fit:contain;image-rendering:pixelated;display:block;"><span style="font-size:8.5px;color:#cbd5e1;font-family:var(--font-heading);letter-spacing:0.3px;">${meta.label}</span>`;
+                        cell.onclick = () => {
+                            if (!this.mochi2DStage) return;
+                            this.mochi2DStage.trigger(meta.mood || 0, 3200);
+                            this.updatePetSpeechUI(meta.mood || 0);
+                            if (this.esp32 && this.esp32.isConnected) {
+                                this.esp32.sendLine(`SET_MOOD|${meta.mood || 0}|3200`).catch(() => {});
+                            }
+                        };
+                        strip.appendChild(cell);
+                    });
+                    strip.style.display = 'grid';
+                } else {
+                    strip.innerHTML = '';
+                    strip.style.display = 'none';
+                }
+            }
+        } else {
+            if (emptyHint) emptyHint.style.display = 'flex';
+            if (btnSaveSync) btnSaveSync.disabled = true;
+            if (badgeEl) badgeEl.textContent = '128×64';
+            if (strip) strip.style.display = 'none';
+            if (this.mochi2DStage) {
+                this.mochi2DStage.loadMochi(null);
             }
         }
-
-        if (this.mochiWebGLStage) {
-            this.mochiWebGLStage.setMochi(m);
-        }
-        this.renderMochiQuizCanvas();
     }
 
     handleMochiFile(file) {
         const reader = new FileReader();
         reader.onload = (ev) => {
             this.mochiSourceDataUrl = ev.target.result;
-            const nameInput = document.getElementById('mochi-char-name');
             const stem = (file.name || 'MOCHI').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9 _-]+/g, '').trim().slice(0, 12).toUpperCase();
-            if (nameInput && stem) nameInput.value = stem;
-            this.generateMochiFromSource(this.mochiSourceDataUrl);
+            this.mochiPendingName = stem || 'MOCHI';
+
+            const placeholder = document.getElementById('mochi-drop-placeholder');
+            const previewWrap = document.getElementById('mochi-selected-preview-wrap');
+            const previewImg = document.getElementById('mochi-selected-preview');
+            const fnameEl = document.getElementById('mochi-selected-filename');
+            const btnSubmit = document.getElementById('btn-mochi-submit');
+
+            if (placeholder) placeholder.style.display = 'none';
+            if (previewImg) previewImg.src = this.mochiSourceDataUrl;
+            if (previewWrap) previewWrap.style.display = 'flex';
+            if (fnameEl) fnameEl.textContent = `${file.name} · Click Submit Image below`;
+            if (btnSubmit) btnSubmit.disabled = false;
+            this.setMochiProgress(false, 0, '');
         };
         reader.readAsDataURL(file);
     }
 
     async generateMochiFromSource(dataUrl) {
         const errBox = document.getElementById('mochi-quiz-error');
-        const loadingOverlay = document.getElementById('loading-overlay');
-        const loadingText = document.getElementById('loading-text');
-        const nameInput = document.getElementById('mochi-char-name');
+        const btnSubmit = document.getElementById('btn-mochi-submit');
+        const geminiKeyInput = document.getElementById('mochi-gemini-key');
 
         if (errBox) errBox.style.display = 'none';
-        if (loadingText) loadingText.textContent = 'FORGING INSPIRED 3D DASAI MOCHI...';
-        if (loadingOverlay) loadingOverlay.style.display = 'flex';
+        if (btnSubmit) btnSubmit.disabled = true;
+
+        this.setMochiProgress(true, 22, 'Reading chibi image...');
+        const timer1 = setTimeout(() => this.setMochiProgress(true, 58, 'Slicing emotions & stripping background...'), 200);
+        const timer2 = setTimeout(() => this.setMochiProgress(true, 86, 'Packing 128×64 bitmaps for 0.96" OLED...'), 450);
 
         try {
-            const name = (nameInput ? nameInput.value.trim() : '') || 'MOCHI';
+            const payload = {
+                image: dataUrl,
+                name: this.mochiPendingName || 'MOCHI',
+                style: 'sheet_2x2'
+            };
+
             const res = await fetch('/api/mochi/generate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ image: dataUrl, name })
+                body: JSON.stringify(payload)
             });
             const data = await res.json();
+            clearTimeout(timer1);
+            clearTimeout(timer2);
+
             if (!res.ok) {
-                throw new Error(data.error || 'Failed to inspire Dasai Mochi.');
+                throw new Error(data.error || 'Failed to generate Chibi Pet.');
             }
 
+            this.setMochiProgress(true, 100, 'Ready! Click "Put on ESP32" to sync.');
             this.mochiDraft = data.mochi;
             this.applyMochiDraftToUI();
-            this.showToast(`✨ Forged ${data.mochi.name} Mochi (${data.mochi.labels.top} · ${data.mochi.labels.eyes})!`);
+            if (this.mochi2DStage) this.mochi2DStage.trigger(5, 2600);
+            this.updatePetSpeechUI(5);
+            this.showToast(`👾 ${data.mochi.name} is ready with animations & emotions!`);
         } catch (err) {
+            clearTimeout(timer1);
+            clearTimeout(timer2);
+            this.setMochiProgress(false, 0, '');
             if (errBox) {
                 errBox.textContent = err.message;
                 errBox.style.display = 'block';
             }
         } finally {
-            if (loadingOverlay) loadingOverlay.style.display = 'none';
-            if (loadingText) loadingText.textContent = 'AUTO-CUTTING BACKGROUND...';
+            if (btnSubmit) btnSubmit.disabled = false;
         }
     }
 
     renderMochiQuizCanvas() {
-        const canvas = document.getElementById('mochi-quiz-oled-preview');
-        if (!canvas || !window.MochiEngine) return;
-        const mochi = this.mochiDraft || this.getCompanionMochi();
-        const mood = this.mochiActiveMood || 0;
-        if (this.mochiPreviewMode === 'qr' && window.MiniQRCode) {
-            const slug = (this.currentUser && this.currentUser.username) || 'you';
-            const demoUrl = `${window.location.origin}/u/${slug}`;
-            if (!this._mochiDemoQr || this._mochiDemoQrUrl !== demoUrl) {
-                this._mochiDemoQr = window.MiniQRCode.encode(demoUrl);
-                this._mochiDemoQrUrl = demoUrl;
-            }
-            window.MochiEngine.renderOledWithQR(canvas, mochi, this._mochiDemoQr, `@${slug}`, Date.now(), mood);
-        } else {
-            window.MochiEngine.renderOledIdle(canvas, mochi, Date.now(), mood);
-        }
+        if (this.mochi2DStage) this.mochi2DStage.renderNow();
     }
 
     async saveCompanion(openEsp32After = false) {
@@ -1817,13 +1901,20 @@ class AppController {
         if (errBox) errBox.style.display = 'none';
 
         const draft = this.mochiDraft || this.getCompanionMochi();
+        if (!draft || !draft.oled_idle_open_b64) {
+            if (errBox) {
+                errBox.textContent = 'Please drop a character image first so we can generate its 128×64 OLED blinking Mochi.';
+                errBox.style.display = 'block';
+            }
+            return;
+        }
 
         if (!this.currentUser) {
             this.companionMochi = draft;
             this.pendingActionAfterAuth = () => this.saveCompanion(openEsp32After);
             this.closeMochiQuiz();
             this.openAuthModal('login');
-            this.showToast('Log in to save your Dasai Mochi to your account!');
+            this.showToast('Log in to save your 0.96" OLED Mochi!');
             return;
         }
 
@@ -1844,7 +1935,7 @@ class AppController {
 
             this.companionMochi = data.mochi;
             this.closeMochiQuiz();
-            this.showToast(`👾 Saved ${data.mochi.name} Dasai Mochi!`);
+            this.showToast(`👾 Saved ${data.mochi.name} (128×64 0.96" OLED Mochi)!`);
 
             if (openEsp32After && this.esp32) {
                 this.esp32.openModal();

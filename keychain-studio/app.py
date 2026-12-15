@@ -11,7 +11,7 @@ from functools import wraps
 from flask import Flask, render_template, request, jsonify, session, Response, abort
 from werkzeug.security import generate_password_hash, check_password_hash
 from PIL import Image, ImageOps
-from mochi_pipeline import inspire_dasai_mochi, TOP_STYLES, VISOR_STYLES, EYE_STYLES, EMBLEM_STYLES, AURA_STYLES
+from chibi_wrapper_ai import chibi_wrapper_ai, PET_EMOTIONS
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, 'data')
@@ -39,6 +39,33 @@ def _load_secret_key():
 
 app.secret_key = _load_secret_key()
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB for canvas payloads
+
+# Bearer tokens let native mobile apps (Flutter / React Native / Capacitor) call the same API without cookies
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+TOKEN_MAX_AGE_SECONDS = 60 * 60 * 24 * 30
+_token_serializer = URLSafeTimedSerializer(app.secret_key, salt='keychain-mobile-token')
+
+
+def issue_api_token(user_id):
+    return _token_serializer.dumps({'uid': int(user_id)})
+
+
+def read_api_token(token):
+    try:
+        data = _token_serializer.loads(token, max_age=TOKEN_MAX_AGE_SECONDS)
+        return int(data.get('uid'))
+    except (BadSignature, SignatureExpired, TypeError, ValueError):
+        return None
+
+
+@app.after_request
+def add_cors_headers(resp):
+    # Token-based CORS for mobile/webview clients (no cookies are shared cross-origin)
+    if request.path.startswith('/api/'):
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization'
+        resp.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
+    return resp
 
 
 def get_db():
@@ -223,6 +250,10 @@ def summarize_scanner_ua(ua):
 def get_current_user():
     uid = session.get('user_id')
     if not uid:
+        auth = request.headers.get('Authorization', '')
+        if auth.lower().startswith('bearer '):
+            uid = read_api_token(auth[7:].strip())
+    if not uid:
         return None
     with get_db() as conn:
         return conn.execute(
@@ -264,7 +295,7 @@ def get_companion_for_user(conn, user_id):
     if not row:
         return None
     mochi = json.loads(row['dna_json'])
-    if not isinstance(mochi, dict) or 'helmet_primary' not in mochi:
+    if not isinstance(mochi, dict) or mochi.get('oled_idle_w') != 128 or 'oled_idle_open_b64' not in mochi:
         return None
     return {
         'mochi': mochi,
@@ -484,6 +515,7 @@ def api_auth_register():
     session['user_id'] = user_id
     return jsonify({
         'authenticated': True,
+        'token': issue_api_token(user_id),
         'user': {
             'id': user_id,
             'username': username,
@@ -517,6 +549,7 @@ def api_auth_login():
 
     return jsonify({
         'authenticated': True,
+        'token': issue_api_token(user['id']),
         'user': {
             'id': user['id'],
             'username': user['username'],
@@ -569,17 +602,53 @@ def api_mochi_generate():
 
         name = re.sub(r'[|\r\n]+', ' ', str(data.get('name') or 'MOCHI')).strip()[:12].upper() or 'MOCHI'
 
+        def opt_float(key, lo, hi, default=None):
+            val = data.get(key)
+            if val is None or val == '':
+                return default
+            try:
+                return max(lo, min(hi, float(val)))
+            except (TypeError, ValueError):
+                return default
+
+        eye_y = opt_float('eye_y', 0.15, 0.78, None)
+        eye_dx = opt_float('eye_dx', 0.05, 0.34, None)
+        eye_r = opt_float('eye_r', 0.035, 0.14, None)
+        threshold_bias = opt_float('threshold_bias', -0.40, 0.40, 0.0)
+        line_strength = opt_float('line_strength', 0.0, 1.0, 0.58)
+        portrait_zoom = opt_float('portrait_zoom', 1.0, 1.50, None)
+        style = str(data.get('style') or ('ai_chibi' if data.get('use_ai_chibi') else 'chibi')).strip().lower()
+        if style not in ('chibi', 'ai_chibi', 'original'):
+            style = 'chibi'
+        gemini_api_key = str(data.get('gemini_api_key') or '').strip()
+
         def _lazy_rembg():
             fn = get_rembg()
             return (fn if fn else None), REMBG_SESSION
 
-        mochi = inspire_dasai_mochi(
+        mochi = chibi_wrapper_ai.generate(
             input_image,
             name=name,
+            threshold_bias=threshold_bias,
+            line_strength=line_strength,
+            portrait_zoom=portrait_zoom,
+            style=style,
+            gemini_api_key=gemini_api_key,
             get_remove_fn=_lazy_rembg,
             fallback_fn=fallback_remove_background
         )
-        return jsonify({'ok': True, 'mochi': mochi})
+        return jsonify({
+            'ok': True,
+            'mochi': mochi,
+            'emotions': PET_EMOTIONS,
+            'has_env_gemini_key': bool(os.environ.get('GEMINI_API_KEY'))
+        })
+    except ValueError as e:
+        msg = str(e)
+        return jsonify({
+            'error': msg.replace('NEEDS_API_KEY: ', ''),
+            'needs_api_key': msg.startswith('NEEDS_API_KEY:')
+        }), 400
     except Exception as e:
         print(f'Error in api_mochi_generate: {e}')
         return jsonify({'error': str(e)}), 500
@@ -598,55 +667,104 @@ def api_companion(user):
     data = request.get_json(silent=True) or {}
     mochi = data.get('mochi')
     if not isinstance(mochi, dict):
-        return jsonify({'error': 'Inspired Dasai Mochi object is required.'}), 400
+        return jsonify({'error': 'Generated character Mochi object is required.'}), 400
 
-    def clean_hex(val, default):
-        s = str(val or default).strip()
-        return s if re.fullmatch(r'#[0-9a-fA-F]{6}', s) else default
+    for k in ('frame_open_png', 'frame_blink_png', 'frame_happy_png'):
+        v = mochi.get(k, '')
+        if not (isinstance(v, str) and v.startswith('data:image/png;base64,')):
+            return jsonify({'error': f'Valid {k} is required.'}), 400
 
-    def clamp_int(val, lo, hi, default=0):
+    expected_sizes = {
+        'oled_idle_open_b64': 1024,
+        'oled_idle_blink_b64': 1024,
+        'oled_idle_happy_b64': 1024,
+        'oled_mini_open_b64': 350,
+        'oled_mini_blink_b64': 350
+    }
+    for k, exp_len in expected_sizes.items():
         try:
-            return max(lo, min(hi, int(val)))
-        except (TypeError, ValueError):
-            return default
+            raw = base64.b64decode(mochi.get(k, ''))
+        except Exception:
+            return jsonify({'error': f'Invalid base64 for {k}.'}), 400
+        if len(raw) != exp_len:
+            return jsonify({'error': f'Unexpected byte length for {k} (expected {exp_len}).'}), 400
 
     clean_name = re.sub(r'[|\r\n]+', ' ', str(mochi.get('name') or user['username'])).strip()[:12].upper() or 'MOCHI'
-    clean_seed = re.sub(r'[^0-9a-fA-F]', '', str(mochi.get('seed') or '7A3F'))[:4].upper() or '7A3F'
-    top_style = clamp_int(mochi.get('top_style'), 0, len(TOP_STYLES) - 1, 0)
-    visor_style = clamp_int(mochi.get('visor_style'), 0, len(VISOR_STYLES) - 1, 0)
-    eye_style = clamp_int(mochi.get('eye_style'), 0, len(EYE_STYLES) - 1, 0)
-    emblem = clamp_int(mochi.get('emblem'), 0, len(EMBLEM_STYLES) - 1, 0)
-    aura = clamp_int(mochi.get('aura'), 0, len(AURA_STYLES) - 1, 0)
+    accent_color = str(mochi.get('accent_color') or '#38bdf8')[:16]
+    if not re.fullmatch(r'#[0-9a-fA-F]{6}', accent_color):
+        accent_color = '#38bdf8'
 
-    thumb = mochi.get('inspiration_thumb', '')
-    if not (isinstance(thumb, str) and thumb.startswith('data:image/png;base64,') and len(thumb) < 250000):
-        thumb = ''
+    raw_bbox = mochi.get('char_bbox') if isinstance(mochi.get('char_bbox'), dict) else {}
+    char_bbox = {
+        'x': max(0, min(127, int(raw_bbox.get('x', 32)))),
+        'y': max(0, min(63, int(raw_bbox.get('y', 1)))),
+        'w': max(1, min(128, int(raw_bbox.get('w', 64)))),
+        'h': max(1, min(64, int(raw_bbox.get('h', 63))))
+    }
 
-    shader = mochi.get('shader') if isinstance(mochi.get('shader'), dict) else {}
+    source_png = mochi.get('source_png') or ''
+    if not (isinstance(source_png, str) and source_png.startswith('data:image/png;base64,') and len(source_png) < 3_000_000):
+        source_png = ''
+    style = mochi.get('style') if mochi.get('style') in ('sheet_6x6', 'sheet_5x5', 'sheet_4x4', 'sheet_2x2', 'single_chibi', 'chibi', 'ai_chibi', 'original') else 'sheet_6x6'
+    source_style = mochi.get('source_style') if mochi.get('source_style') in ('chibi', 'original') else 'chibi'
+
+    # Validate optional 6x6 / 5x5 / 4x4 / 2x2 dynamic frame bank (up to 36 frames of 1024B each)
+    clean_frames_b64 = []
+    raw_frames = mochi.get('oled_frames_b64')
+    if isinstance(raw_frames, list):
+        for fb in raw_frames[:36]:
+            if isinstance(fb, str):
+                try:
+                    if len(base64.b64decode(fb)) == 1024:
+                        clean_frames_b64.append(fb)
+                except Exception:
+                    pass
+    clean_frames_png = []
+    raw_pngs = mochi.get('frames_png')
+    if isinstance(raw_pngs, list):
+        for fp in raw_pngs[:36]:
+            if isinstance(fp, str) and fp.startswith('data:image/png;base64,'):
+                clean_frames_png.append(fp)
+    clean_frame_meta = mochi.get('frame_meta') if isinstance(mochi.get('frame_meta'), list) else []
+    grid_size = int(mochi.get('grid_size') or (6 if len(clean_frames_b64) == 36 else (5 if len(clean_frames_b64) == 25 else (4 if len(clean_frames_b64) == 16 else (2 if len(clean_frames_b64) == 4 else 1)))))
+    frame_count = len(clean_frames_b64) if clean_frames_b64 else 1
+
     clean_mochi = {
+        'engine_version': 3,
         'name': clean_name,
-        'seed': clean_seed,
-        'helmet_primary': clean_hex(mochi.get('helmet_primary'), '#e60012'),
-        'helmet_secondary': clean_hex(mochi.get('helmet_secondary'), '#1c1f2b'),
-        'visor_glow': clean_hex(mochi.get('visor_glow'), '#00e5ff'),
-        'top_style': top_style,
-        'visor_style': visor_style,
-        'eye_style': eye_style,
-        'emblem': emblem,
-        'aura': aura,
-        'inspiration_thumb': thumb,
-        'shader': {
-            'rim': float(shader.get('rim', 1.25)),
-            'gloss': float(shader.get('gloss', 1.0)),
-            'visorBloom': float(shader.get('visorBloom', 1.15))
-        },
-        'labels': {
-            'top': TOP_STYLES[top_style],
-            'visor': VISOR_STYLES[visor_style],
-            'eyes': EYE_STYLES[eye_style],
-            'emblem': EMBLEM_STYLES[emblem],
-            'aura': AURA_STYLES[aura]
-        }
+        'accent_color': accent_color,
+        'style': style,
+        'source_style': source_style,
+        'source_png': source_png,
+        'grid_size': grid_size,
+        'frame_count': frame_count,
+        'has_multi_ai_frames': bool(mochi.get('has_multi_ai_frames')) or (frame_count > 1),
+        'eye_y': float(mochi.get('eye_y', 0.50)),
+        'eye_dx': float(mochi.get('eye_dx', 0.14)),
+        'eye_r': float(mochi.get('eye_r', 0.085)),
+        'char_bbox': char_bbox,
+        'threshold_bias': float(mochi.get('threshold_bias', 0.0)),
+        'line_strength': float(mochi.get('line_strength', 0.58)),
+        'portrait_zoom': float(mochi.get('portrait_zoom', 1.15)),
+        'oled_frames_b64': clean_frames_b64,
+        'frames_png': clean_frames_png,
+        'frame_meta': clean_frame_meta[:36],
+        'frame_open_png': mochi['frame_open_png'],
+        'frame_blink_png': mochi['frame_blink_png'],
+        'frame_happy_png': mochi['frame_happy_png'],
+        'frame_dizzy_png': mochi.get('frame_dizzy_png') or mochi['frame_open_png'],
+        'frame_comfort_png': mochi.get('frame_comfort_png') or mochi['frame_open_png'],
+        'oled_idle_w': 128,
+        'oled_idle_h': 64,
+        'oled_idle_open_b64': mochi['oled_idle_open_b64'],
+        'oled_idle_blink_b64': mochi['oled_idle_blink_b64'],
+        'oled_idle_happy_b64': mochi['oled_idle_happy_b64'],
+        'oled_idle_dizzy_b64': mochi.get('oled_idle_dizzy_b64') or mochi['oled_idle_open_b64'],
+        'oled_idle_comfort_b64': mochi.get('oled_idle_comfort_b64') or mochi['oled_idle_open_b64'],
+        'oled_mini_w': 56,
+        'oled_mini_h': 50,
+        'oled_mini_open_b64': mochi['oled_mini_open_b64'],
+        'oled_mini_blink_b64': mochi['oled_mini_blink_b64']
     }
 
     now = utc_now_iso()
@@ -662,6 +780,78 @@ def api_companion(user):
         conn.commit()
 
     return jsonify({'ok': True, 'mochi': clean_mochi, 'updated_at': now})
+
+
+def build_device_sync_lines(mochi, qr_url=None, qr_label=None, chunk_size=96):
+    """
+    Transport-agnostic device sync script (USB Serial, BLE, or a native mobile app).
+    Send each line + '\\n' and wait for an 'OK|...' reply before sending the next.
+    """
+    lines = ['PING']
+    if qr_url:
+        safe_url = re.sub(r'[|\r\n]', '', qr_url)[:160]
+        safe_label = re.sub(r'[|\r\n]', ' ', qr_label or '@keychain').strip()[:24]
+        lines.append(f'SET_QR|{safe_url}|{safe_label}')
+    name = re.sub(r'[|\r\n]+', ' ', mochi.get('name') or 'MOCHI').strip()[:12]
+    slots = [
+        ('IDLE_OPEN', 'oled_idle_open_b64'),
+        ('IDLE_HAPPY', 'oled_idle_happy_b64'),
+        ('IDLE_DIZZY', 'oled_idle_dizzy_b64'),
+        ('IDLE_COMFORT', 'oled_idle_comfort_b64'),
+        ('MINI_OPEN', 'oled_mini_open_b64'),
+    ]
+    for slot, key in slots:
+        b64 = mochi.get(key) or ''
+        if not b64:
+            continue
+        if slot in ('IDLE_HAPPY', 'IDLE_DIZZY', 'IDLE_COMFORT') and b64 == mochi.get('oled_idle_open_b64'):
+            continue
+        lines.append(f'BMP_BEGIN|{slot}|{name}')
+        for i in range(0, len(b64), chunk_size):
+            lines.append(f'BMP_CHUNK|{b64[i:i + chunk_size]}')
+        lines.append('BMP_END')
+    bb = mochi.get('char_bbox') or {}
+    lines.append(f"SET_META|{int(bb.get('x', 32))}|{int(bb.get('y', 1))}|{int(bb.get('w', 64))}|{int(bb.get('h', 63))}")
+    lines.append('SET_MOOD|5|3000')
+    return lines
+
+
+@app.route('/api/mochi/device-pack')
+@login_required
+def api_mochi_device_pack(user):
+    """Everything a mobile app needs to animate the Mochi locally and sync it to the keychain over BLE/USB."""
+    with get_db() as conn:
+        comp = get_companion_for_user(conn, user['id'])
+    if not comp:
+        return jsonify({'error': 'No saved Mochi yet.'}), 404
+    mochi = comp['mochi']
+    qr_url = request.args.get('qr_url') or ''
+    qr_label = request.args.get('qr_label') or f"@{user['username']}"
+    frames = {k: mochi[k] for k in (
+        'oled_idle_open_b64', 'oled_idle_blink_b64', 'oled_idle_happy_b64',
+        'oled_mini_open_b64', 'oled_mini_blink_b64'
+    )}
+    return jsonify({
+        'protocol': 'KCMOCHI/2',
+        'display': {'width': 128, 'height': 64, 'controller': 'SSD1306 0.96in', 'bit_order': 'MSB-first rows'},
+        'ble': {
+            'service_uuid': '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+            'rx_write_uuid': '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
+            'tx_notify_uuid': '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+            'device_name_prefix': 'KeyChain-Mochi'
+        },
+        'moods': {
+            'IDLE': 0, 'HAPPY': 1, 'LOVE': 2, 'EXCITED': 3, 'SLEEPY': 4,
+            'WAVE': 5, 'THINK': 6, 'DANCE': 7, 'COMFORT': 8, 'PETTED': 9, 'DIZZY': 10
+        },
+        'mochi': {
+            'name': mochi['name'],
+            'char_bbox': mochi.get('char_bbox'),
+            'eye_y': mochi.get('eye_y'), 'eye_dx': mochi.get('eye_dx'), 'eye_r': mochi.get('eye_r'),
+            'frames': frames
+        },
+        'sync_lines': build_device_sync_lines(mochi, qr_url or None, qr_label)
+    })
 
 
 @app.route('/api/pages/mine')

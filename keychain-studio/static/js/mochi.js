@@ -1,649 +1,834 @@
-// 3D SDF-Raymarched PBR GLSL Dasai Mochi Engine + 8-Mood 128x64 ESP32 OLED Simulator
+// KeyChain Mochi Engine v2 — fast 1-bit 128x64 framebuffer renderer + "alive" behavior brain.
+// The exact same behaviors (actions, poses, gesture sprites) are implemented in the ESP32 firmware,
+// so what you see in the browser / mobile app is what the 0.96" OLED shows.
 
 (function (global) {
     'use strict';
 
-    const TRAIT_LABELS = {
-        top: ['Racing Fin', 'Cat Ears', 'Bunny Ears', 'Bear Ears', 'Devil Horns', 'Cyber Antenna', 'Angel Halo', 'Royal Crown'],
-        visor: ['Classic JDM', 'Cyber Angular', 'Kawaii Wide', 'Mecha Split'],
-        eyes: ['Kawaii Sparkle', 'Cyber Neon', 'Sharp Anime', 'Starlight', 'Cozy Dreamy', 'Pixel Retro'],
-        emblem: ['Blush Cheeks', 'Racing Stripe', 'Visor Scanline', 'Cat Whiskers', 'Bolt Crest', 'Star Emblem'],
-        aura: ['Sparkles', 'Hearts', 'Lightning', 'Music Notes', 'Stars', 'Drift Flames']
-    };
-
     const MOODS = [
-        { id: 0, key: 'idle',      label: '😌 IDLE' },
-        { id: 1, key: 'happy',     label: '😊 HAPPY' },
-        { id: 2, key: 'love',      label: '😍 LOVE' },
-        { id: 3, key: 'excited',   label: '🤩 EXCITED' },
-        { id: 4, key: 'cool',      label: '😎 COOL' },
-        { id: 5, key: 'sleepy',    label: '😴 SLEEPY' },
-        { id: 6, key: 'surprised', label: '😲 SURPRISED' },
-        { id: 7, key: 'fire',      label: '🔥 FIRE' }
+        { id: 0, key: 'idle',    label: '😌 CALM' },
+        { id: 1, key: 'happy',   label: '😊 HAPPY' },
+        { id: 2, key: 'love',    label: '😍 LOVE' },
+        { id: 3, key: 'excited', label: '🤩 EXCITED' },
+        { id: 4, key: 'sleepy',  label: '😴 SLEEPY' },
+        { id: 5, key: 'wave',    label: '👋 WAVE' },
+        { id: 6, key: 'think',   label: '🤔 CURIOUS' },
+        { id: 7, key: 'dance',   label: '💃 DANCE' },
+        { id: 8, key: 'comfort', label: '🫂 GRIEVE' },
+        { id: 9, key: 'petted',  label: '🥰 PETTED' },
+        { id: 10, key: 'dizzy',  label: '💫 DIZZY' }
     ];
 
-    function defaultMochi(name = 'MOCHI') {
-        return {
-            name: String(name || 'MOCHI').slice(0, 12).toUpperCase(),
-            seed: '7A3F',
-            helmet_primary: '#e60012',
-            helmet_secondary: '#1d2230',
-            visor_glow: '#00f0ff',
-            top_style: 1,
-            visor_style: 0,
-            eye_style: 0,
-            emblem: 0,
-            aura: 0,
-            shader: { rim: 1.25, gloss: 1.0, visorBloom: 1.15 }
-        };
+    const ACT = { IDLE: 0, HAPPY: 1, LOVE: 2, EXCITED: 3, SLEEPY: 4, WAVE: 5, THINK: 6, DANCE: 7, COMFORT: 8, PETTED: 9, DIZZY: 10, LOOK: 11 };
+
+    const PET_SPEECH = {
+        0: 'Hanging out with you ✨',
+        1: 'Yay! Seeing you makes me smile! 😊',
+        2: 'Sending you warm hearts ♥',
+        3: 'Whoa!! Let’s gooo!',
+        4: 'Getting cozy… zzz',
+        5: 'Hey there! Good to see you!',
+        6: 'Hmm… wondering what you’re up to!',
+        7: 'Vibing right here with you ♪',
+        8: 'I’m right here grieving with you… ♥',
+        9: 'Hehe! Head pats feel nice~ ♥',
+        10: 'Whoaah!! Everything is spinning!! @.@',
+        11: 'Looking around… 👀'
+    };
+
+    // Autonomous "alive" actions: [action, weight, durationMs]
+    const AUTO_ACTIONS = [
+        [ACT.WAVE, 3, 2600],
+        [ACT.LOOK, 3, 3000],
+        [ACT.HAPPY, 2, 1800],
+        [ACT.THINK, 1, 3200],
+        [ACT.DANCE, 1, 3600],
+        [ACT.LOVE, 1, 2600]
+    ];
+
+    const TINTS = {
+        white: [[255, 255, 255], [255, 255, 255]],
+        ice:   [[216, 243, 255], [216, 243, 255]],
+        dual:  [[255, 216, 77],  [69, 214, 255]]   // top 16 rows yellow, rest blue (dual-zone 0.96")
+    };
+
+    function decodeBase64Bytes(b64) {
+        if (!b64) return null;
+        try {
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes;
+        } catch (e) {
+            return null;
+        }
     }
 
-    function toSerialCommand(mochi) {
-        const m = mochi || defaultMochi();
-        const safeName = String(m.name || 'MOCHI').replace(/[|\r\n]+/g, ' ').trim().slice(0, 12).toUpperCase() || 'MOCHI';
-        return `SET_MOCHI|${safeName}|${m.top_style|0}|${m.visor_style|0}|${m.eye_style|0}|${m.emblem|0}|${m.aura|0}|${m.seed || '7A3F'}`;
-    }
-
-    function hexToRgbNorm(hex) {
-        const clean = String(hex || '#e60012').replace('#', '');
-        const n = parseInt(clean.length === 6 ? clean : 'e60012', 16);
-        return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-    }
-
-    // ========================================================
-    // REAL-TIME 3D SDF RAYMARCHED PBR DASAI MOCHI GLSL SHADER
-    // ========================================================
-
-    const VERT_SRC = `
-        attribute vec2 a_pos;
-        varying vec2 v_uv;
-        void main() {
-            v_uv = a_pos;
-            gl_Position = vec4(a_pos, 0.0, 1.0);
-        }
-    `;
-
-    const FRAG_SRC = `
-        precision highp float;
-        varying vec2 v_uv;
-
-        uniform float u_time;
-        uniform vec2 u_pointer;
-        uniform vec3 u_primary;
-        uniform vec3 u_secondary;
-        uniform vec3 u_glow;
-        uniform float u_topStyle;
-        uniform float u_visorStyle;
-        uniform float u_eyeStyle;
-        uniform float u_emblem;
-        uniform float u_mood;
-        uniform float u_rim;
-        uniform float u_gloss;
-        uniform float u_bloom;
-
-        mat2 rot2(float a) {
-            float c = cos(a), s = sin(a);
-            return mat2(c, -s, s, c);
-        }
-
-        float smin(float a, float b, float k) {
-            float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-            return mix(b, a, h) - k * h * (1.0 - h);
-        }
-
-        float sdSphere(vec3 p, float r) {
-            return length(p) - r;
-        }
-
-        float sdEllipsoid(vec3 p, vec3 r) {
-            float k0 = length(p / r);
-            float k1 = length(p / (r * r));
-            return k0 * (k0 - 1.0) / k1;
-        }
-
-        float sdRoundBox(vec3 p, vec3 b, float r) {
-            vec3 q = abs(p) - b;
-            return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
-        }
-
-        float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
-            vec3 pa = p - a, ba = b - a;
-            float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
-            return length(pa - ba * h) - r;
-        }
-
-        float sdTorus(vec3 p, vec2 t) {
-            vec2 q = vec2(length(p.xz) - t.x, p.y);
-            return length(q) - t.y;
-        }
-
-        float sdRoundCone(vec3 p, vec3 a, vec3 b, float r1, float r2) {
-            vec3 ba = b - a;
-            float l2 = dot(ba, ba);
-            float rr = r1 - r2;
-            float a2 = l2 - rr * rr;
-            float il2 = 1.0 / l2;
-            vec3 pa = p - a;
-            float y = dot(pa, ba);
-            float z = y - l2;
-            vec3 w = pa * l2 - ba * y;
-            float x2 = dot(w, w);
-            float y2 = y * y * l2;
-            float z2 = z * z * l2;
-            float k = sign(rr) * rr * rr * x2;
-            if (sign(z) * a2 * z2 > k) return sqrt(x2 + z2) * il2 - r2;
-            if (sign(y) * a2 * y2 < k) return sqrt(x2 + y2) * il2 - r1;
-            return (sqrt(x2 * a2 * il2) + y * rr) * il2 - r1;
-        }
-
-        // Returns vec2(distance, materialId)
-        // mat 1 = Helmet Primary, mat 2 = Secondary Trim/Headgear, mat 3 = Glossy Glass Visor, mat 4 = Emissive Accent
-        vec2 mapScene(vec3 p) {
-            // Subtle breathing & playful emotion bounce
-            float moodIdx = floor(u_mood + 0.5);
-            float bounceAmp = (moodIdx == 3.0 || moodIdx == 7.0) ? 0.075 : 0.032;
-            float bounceFreq = (moodIdx == 3.0 || moodIdx == 7.0) ? 6.5 : 2.5;
-            p.y -= sin(u_time * bounceFreq) * bounceAmp;
-
-            // Interactive head rotation toward mouse + gentle idle sway
-            float yaw = u_pointer.x * 0.42 + sin(u_time * 1.1) * 0.14;
-            float pitch = -u_pointer.y * 0.25 + cos(u_time * 1.4) * 0.05;
-            p.xz = rot2(yaw) * p.xz;
-            p.yz = rot2(pitch) * p.yz;
-
-            // 1. Iconic Dasai Mochi Helmet Shell (cute chibi rounded JDM racing helmet)
-            float helmet = sdEllipsoid(p, vec3(0.92, 0.80, 0.86));
-            // Slight flat-bottom chin contour + cute cheek fullness
-            float chinCut = p.y + 0.66 - 0.08 * cos(p.x * 2.4);
-            helmet = max(helmet, -chinCut);
-            // Smooth bevel back into plushness
-            helmet = smin(helmet, sdEllipsoid(p - vec3(0.0, -0.14, 0.04), vec3(0.90, 0.56, 0.82)), 0.12);
-
-            // Chin bar / lower rim lip
-            float chinBar = sdRoundBox(p - vec3(0.0, -0.52, 0.52), vec3(0.46, 0.09, 0.22), 0.07);
-            helmet = smin(helmet, chinBar, 0.08);
-
-            vec2 res = vec2(helmet, 1.0);
-
-            // 2. Side Ear-Pod Housings (Dasai Mochi signature side caps)
-            vec3 sp = vec3(abs(p.x), p.y, p.z);
-            float pod = sdEllipsoid(sp - vec3(0.91, -0.06, -0.02), vec3(0.14, 0.27, 0.27));
-            float podRing = sdTorus((sp - vec3(0.97, -0.06, -0.02)).yxz, vec2(0.16, 0.03));
-            if (pod < res.x) res = vec2(pod, 2.0);
-            if (podRing < res.x) res = vec2(podRing, 4.0);
-
-            // 3. Recessed Curved Glossy OLED Visor Face
-            vec3 vp = p - vec3(0.0, 0.02, 0.44);
-            float vStyle = floor(u_visorStyle + 0.5);
-            vec3 vBox = vec3(0.56, 0.34, 0.36);
-            float vRad = 0.15;
-            if (vStyle == 1.0) { vBox = vec3(0.60, 0.26, 0.38); vRad = 0.06; }       // Cyber Angular
-            else if (vStyle == 2.0) { vBox = vec3(0.60, 0.39, 0.36); vRad = 0.20; }  // Kawaii Wide
-            else if (vStyle == 3.0) { vBox = vec3(0.58, 0.32, 0.36); vRad = 0.10; }  // Mecha Split
-
-            float visorCavity = sdRoundBox(vp, vBox, vRad);
-            // Carve subtle recess into helmet shell
-            if (res.y == 1.0) {
-                res.x = max(res.x, -(visorCavity - 0.035));
-            }
-            // Curved glossy glass visor sitting neatly inside cavity
-            float visorGlass = max(sdEllipsoid(p - vec3(0.0, 0.01, 0.06), vec3(0.89, 0.77, 0.85)), visorCavity);
-            if (visorGlass < res.x) res = vec2(visorGlass, 3.0);
-
-            // 4. Character-Inspired 3D Sculpted Top Headgear (0..7)
-            float top = floor(u_topStyle + 0.5);
-            vec3 tp = vec3(abs(p.x), p.y, p.z);
-            if (top == 0.0) {
-                // Racing Aero Fin / Spoiler
-                float fin = sdRoundBox(p - vec3(0.0, 0.78, -0.14), vec3(0.055, 0.17, 0.48), 0.04);
-                float wing = sdRoundBox(p - vec3(0.0, 0.62, -0.78), vec3(0.54, 0.045, 0.15), 0.03);
-                float d0 = min(fin, wing);
-                if (d0 < res.x) res = vec2(d0, 2.0);
-            } else if (top == 1.0) {
-                // Sculpted Cat Ears
-                float ear = sdRoundCone(tp, vec3(0.46, 0.64, -0.02), vec3(0.62, 1.14, -0.08), 0.20, 0.055);
-                float inner = sdRoundCone(tp, vec3(0.47, 0.68, 0.08), vec3(0.59, 1.02, 0.02), 0.10, 0.03);
-                if (ear < res.x) res = vec2(ear, 2.0);
-                if (inner < res.x) res = vec2(inner, 4.0);
-            } else if (top == 2.0) {
-                // Tall Playful Bunny Ears
-                float ear = sdCapsule(tp, vec3(0.36, 0.68, -0.04), vec3(0.48, 1.32, -0.10), 0.15);
-                if (ear < res.x) res = vec2(ear, 2.0);
-            } else if (top == 3.0) {
-                // Chunky Round Bear Ears
-                float ear = sdSphere(tp - vec3(0.58, 0.72, -0.04), 0.24);
-                float earIn = sdSphere(tp - vec3(0.58, 0.72, 0.09), 0.14);
-                if (ear < res.x) res = vec2(ear, 2.0);
-                if (earIn < res.x) res = vec2(earIn, 4.0);
-            } else if (top == 4.0) {
-                // Swept Devil / Oni Horns
-                vec3 hp = tp - vec3(0.42, 0.66, 0.02);
-                hp.xy = rot2(-0.35) * hp.xy;
-                float horn = sdRoundCone(hp, vec3(0.0, 0.0, 0.0), vec3(0.16, 0.48, -0.18), 0.14, 0.03);
-                if (horn < res.x) res = vec2(horn, 4.0);
-            } else if (top == 5.0) {
-                // Cyber Antenna + Glowing Orb
-                float stem = sdCapsule(p, vec3(0.0, 0.74, -0.05), vec3(0.0, 1.18, -0.10), 0.042);
-                float orb = sdSphere(p - vec3(0.0, 1.24, -0.10), 0.11);
-                if (stem < res.x) res = vec2(stem, 2.0);
-                if (orb < res.x) res = vec2(orb, 4.0);
-            } else if (top == 6.0) {
-                // Floating Glowing Angel Halo
-                vec3 hp = p - vec3(0.0, 1.06 + sin(u_time * 3.0) * 0.04, -0.02);
-                float halo = sdTorus(hp, vec2(0.46, 0.055));
-                if (halo < res.x) res = vec2(halo, 4.0);
-            } else {
-                // Royal Mini Crown
-                float band = sdTorus(p - vec3(0.0, 0.79, 0.0), vec2(0.30, 0.065));
-                float spikeC = sdRoundCone(p, vec3(0.0, 0.80, 0.24), vec3(0.0, 1.08, 0.26), 0.075, 0.025);
-                float spikeS = sdRoundCone(tp, vec3(0.24, 0.80, 0.12), vec3(0.30, 1.03, 0.14), 0.07, 0.025);
-                float cr = min(band, min(spikeC, spikeS));
-                if (cr < res.x) res = vec2(cr, 4.0);
-            }
-
-            return res;
-        }
-
-        vec3 calcNormal(vec3 p) {
-            const float e = 0.0025;
-            vec2 h = vec2(1.0, -1.0) * 0.5773 * e;
-            return normalize(
-                h.xyy * mapScene(p + h.xyy).x +
-                h.yyx * mapScene(p + h.yyx).x +
-                h.yxy * mapScene(p + h.yxy).x +
-                h.xxx * mapScene(p + h.xxx).x
-            );
-        }
-
-        float calcAO(vec3 pos, vec3 nor) {
-            float occ = 0.0;
-            float sca = 1.0;
-            for (int i = 0; i < 5; i++) {
-                float h = 0.02 + 0.11 * float(i) / 4.0;
-                float d = mapScene(pos + h * nor).x;
-                occ += (h - d) * sca;
-                sca *= 0.78;
-            }
-            return clamp(1.0 - 2.4 * occ, 0.15, 1.0);
-        }
-
-        // 2D SDF helpers for glowing OLED visor expressions
-        float sd2Box(vec2 p, vec2 b, float r) {
-            vec2 q = abs(p) - b;
-            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-        }
-
-        float sd2Seg(vec2 p, vec2 a, vec2 b) {
-            vec2 pa = p - a, ba = b - a;
-            float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
-            return length(pa - ba * h);
-        }
-
-        float sd2Heart(vec2 p) {
-            p.x = abs(p.x);
-            p.y += 0.08;
-            if (p.y + p.x > 0.16) return sqrt(dot(p - vec2(0.04, 0.12), p - vec2(0.04, 0.12))) - 0.06;
-            float d1 = length(p - vec2(0.075, 0.075)) - 0.075;
-            float d2 = sd2Seg(p, vec2(0.0, -0.05), vec2(0.11, 0.05)) - 0.035;
-            return min(d1, d2);
-        }
-
-        // Renders glowing OLED eyes, mouth, and cheek marks directly onto the curved visor!
-        vec3 evalVisorOLED(vec3 pHit) {
-            // Undo head rotation to get local visor coordinates
-            float moodIdx = floor(u_mood + 0.5);
-            float bounceAmp = (moodIdx == 3.0 || moodIdx == 7.0) ? 0.075 : 0.032;
-            float bounceFreq = (moodIdx == 3.0 || moodIdx == 7.0) ? 6.5 : 2.5;
-            vec3 lp = pHit;
-            lp.y -= sin(u_time * bounceFreq) * bounceAmp;
-            float yaw = u_pointer.x * 0.42 + sin(u_time * 1.1) * 0.14;
-            float pitch = -u_pointer.y * 0.25 + cos(u_time * 1.4) * 0.05;
-            lp.xz = rot2(yaw) * lp.xz;
-            lp.yz = rot2(pitch) * lp.yz;
-
-            vec2 uv = lp.xy - vec2(0.0, 0.02);
-            // Subtle eye look drift in idle mode
-            float lookX = (moodIdx == 0.0) ? sin(u_time * 0.9) * 0.045 : 0.0;
-            uv.x -= lookX;
-
-            // Periodic double-blink in idle mode
-            float blinkT = mod(u_time, 3.8);
-            bool isBlink = (moodIdx == 0.0) && (blinkT > 3.60);
-
-            vec2 ep = vec2(abs(uv.x) - 0.22, uv.y - 0.03);
-            float dEye = 1.0;
-            float dMouth = 1.0;
-            float dExtra = 1.0;
-
-            if (moodIdx == 1.0) {
-                // HAPPY: joyful ^ ^ arcs + big happy smile
-                dEye = min(sd2Seg(ep, vec2(-0.10, -0.02), vec2(0.0, 0.07)),
-                           sd2Seg(ep, vec2(0.0, 0.07), vec2(0.10, -0.02))) - 0.026;
-                vec2 mp = uv - vec2(0.0, -0.13);
-                dMouth = abs(length(mp - vec2(0.0, 0.06)) - 0.10) - 0.018;
-                if (mp.y > 0.01) dMouth = 1.0;
-            } else if (moodIdx == 2.0) {
-                // LOVE: pulsing hearts in eyes!
-                float pulse = 1.0 + 0.12 * sin(u_time * 8.0);
-                dEye = sd2Heart(ep / pulse) * pulse;
-                vec2 mp = uv - vec2(0.0, -0.15);
-                dMouth = sd2Seg(vec2(abs(mp.x), mp.y), vec2(0.0, 0.01), vec2(0.06, -0.02)) - 0.018;
-            } else if (moodIdx == 3.0) {
-                // EXCITED: bright star eyes + open hype mouth
-                float s1 = sd2Seg(ep, vec2(-0.10, 0.0), vec2(0.10, 0.0)) - 0.022;
-                float s2 = sd2Seg(ep, vec2(0.0, -0.10), vec2(0.0, 0.10)) - 0.022;
-                float s3 = sd2Seg(ep, vec2(-0.07, -0.07), vec2(0.07, 0.07)) - 0.016;
-                float s4 = sd2Seg(ep, vec2(-0.07, 0.07), vec2(0.07, -0.07)) - 0.016;
-                dEye = min(min(s1, s2), min(s3, s4));
-                dMouth = abs(sd2Box(uv - vec2(0.0, -0.15), vec2(0.09, 0.055), 0.03)) - 0.014;
-            } else if (moodIdx == 4.0) {
-                // COOL: sleek glowing cyber shades bar + smirk
-                dEye = sd2Box(vec2(uv.x, uv.y - 0.04), vec2(0.36, 0.065), 0.025);
-                dMouth = sd2Seg(uv - vec2(0.02, -0.15), vec2(-0.08, -0.01), vec2(0.09, 0.025)) - 0.018;
-            } else if (moodIdx == 5.0) {
-                // SLEEPY: cozy droopy half-closed lids + tiny peaceful mouth
-                dEye = sd2Box(ep - vec2(0.0, -0.02), vec2(0.095, 0.015), 0.008);
-                dMouth = length(uv - vec2(0.0, -0.15)) - 0.026;
-            } else if (moodIdx == 6.0) {
-                // SURPRISED: wide glowing O O eyes + :o mouth
-                dEye = abs(length(ep) - 0.095) - 0.024;
-                dMouth = abs(length(uv - vec2(0.0, -0.15)) - 0.048) - 0.016;
-            } else if (moodIdx == 7.0) {
-                // FIRE / HYPE: fierce slanted anime glowing eyes
-                vec2 fp = ep;
-                fp = rot2(-0.32) * fp;
-                dEye = sd2Box(fp, vec2(0.11, 0.042), 0.018);
-                dMouth = sd2Seg(vec2(abs(uv.x), uv.y + 0.15), vec2(0.0, 0.015), vec2(0.10, -0.015)) - 0.018;
-            } else {
-                // IDLE: Character-inspired signature Eye Style (0..5)
-                float eStyle = floor(u_eyeStyle + 0.5);
-                if (isBlink) {
-                    dEye = sd2Box(ep, vec2(0.10, 0.015), 0.008);
-                } else if (eStyle == 0.0) {
-                    // Kawaii Sparkle
-                    dEye = sd2Box(ep, vec2(0.065, 0.095), 0.045);
-                    float spark = length(ep - vec2(-0.03, 0.04)) - 0.026;
-                    dEye = max(dEye, -spark);
-                } else if (eStyle == 1.0) {
-                    // Cyber Neon Bars
-                    dEye = sd2Box(ep, vec2(0.105, 0.045), 0.018);
-                } else if (eStyle == 2.0) {
-                    // Sharp Anime Slanted
-                    vec2 sp2 = rot2(-0.24) * ep;
-                    dEye = sd2Box(sp2, vec2(0.105, 0.05), 0.02);
-                } else if (eStyle == 3.0) {
-                    // Starlight
-                    float s1 = sd2Seg(ep, vec2(-0.09, 0.0), vec2(0.09, 0.0)) - 0.022;
-                    float s2 = sd2Seg(ep, vec2(0.0, -0.09), vec2(0.0, 0.09)) - 0.022;
-                    dEye = min(s1, s2);
-                } else if (eStyle == 4.0) {
-                    // Cozy Dreamy Ovals
-                    dEye = length(ep * vec2(1.0, 0.72)) - 0.085;
-                } else {
-                    // Pixel Retro blocks
-                    dEye = sd2Box(ep, vec2(0.075, 0.075), 0.006);
-                }
-                // Subtle cute mouth
-                vec2 mp = uv - vec2(0.0, -0.15);
-                dMouth = sd2Seg(vec2(abs(mp.x), mp.y), vec2(0.0, 0.015), vec2(0.055, -0.01)) - 0.015;
-            }
-
-            // Subtle cheek emblem inside visor
-            float emb = floor(u_emblem + 0.5);
-            if (emb == 0.0 || moodIdx == 1.0 || moodIdx == 2.0) {
-                dExtra = sd2Box(vec2(abs(uv.x) - 0.34, uv.y + 0.09), vec2(0.045, 0.014), 0.008);
-            } else if (emb == 3.0) {
-                vec2 wp = vec2(abs(uv.x) - 0.36, uv.y + 0.06);
-                dExtra = min(sd2Seg(wp, vec2(-0.04, 0.02), vec2(0.05, 0.03)),
-                             sd2Seg(wp, vec2(-0.04, -0.02), vec2(0.05, -0.03))) - 0.008;
-            }
-
-            // Crisp neon core + lush OLED bloom halo
-            vec3 eyeCol = (moodIdx == 2.0) ? vec3(1.0, 0.22, 0.55)
-                        : ((moodIdx == 7.0) ? vec3(1.0, 0.35, 0.05) : u_glow);
-
-            float eyeCore = smoothstep(0.012, -0.004, dEye);
-            float eyeBloom = exp(-max(dEye, 0.0) * 14.0) * 0.75 * u_bloom;
-            float mouthCore = smoothstep(0.010, -0.004, dMouth);
-            float mouthBloom = exp(-max(dMouth, 0.0) * 18.0) * 0.45 * u_bloom;
-            float extraCore = smoothstep(0.010, -0.004, dExtra) * 0.65;
-
-            // Subtle OLED scanline micro-texture inside visor
-            float scanline = 0.88 + 0.12 * sin(uv.y * 190.0);
-
-            vec3 face = (eyeCol * (eyeCore * 1.4 + eyeBloom)
-                       + mix(eyeCol, vec3(1.0), 0.45) * (mouthCore * 1.1 + mouthBloom)
-                       + vec3(1.0, 0.35, 0.6) * extraCore) * scanline;
-            return face;
-        }
-
-        void main() {
-            vec2 uv = v_uv;
-
-            // Camera setup
-            vec3 ro = vec3(0.0, 0.14, 3.05);
-            vec3 rd = normalize(vec3(uv * 0.88, -1.65));
-
-            // Studio backdrop with volumetric character glow & floating bokeh orbs
-            float bgR = length(uv - vec2(0.0, 0.05));
-            vec3 col = mix(vec3(0.07, 0.075, 0.11), vec3(0.015, 0.016, 0.025), smoothstep(0.0, 1.15, bgR));
-            col += u_glow * exp(-bgR * 2.5) * 0.20;
-            col += u_primary * exp(-length(uv - vec2(-0.35, -0.3)) * 2.8) * 0.12;
-
-            // Floating glowing aura orbs in background
-            for (int i = 0; i < 6; i++) {
-                float fi = float(i);
-                float a = u_time * (0.45 + fi * 0.07) + fi * 1.08;
-                vec2 op = vec2(cos(a) * (0.68 + 0.08 * sin(fi * 2.1)),
-                               sin(a * 1.25) * 0.58 + 0.08);
-                float od = length(uv - op);
-                col += mix(u_glow, vec3(1.0), 0.35) * exp(-od * 16.0) * (0.35 + 0.25 * sin(u_time * 3.0 + fi));
-            }
-
-            // Soft studio contact shadow underneath Mochi
-            vec2 shUv = (uv - vec2(0.0, -0.76)) * vec2(1.15, 4.4);
-            float floorShadow = exp(-dot(shUv, shUv) * 3.8);
-            col *= (1.0 - floorShadow * 0.65);
-
-            // Raymarch 3D Dasai Mochi SDF
-            float t = 0.0;
-            float matId = -1.0;
-            for (int i = 0; i < 64; i++) {
-                vec3 p = ro + rd * t;
-                vec2 h = mapScene(p);
-                if (h.x < 0.0025) {
-                    matId = h.y;
-                    break;
-                }
-                t += h.x * 0.88;
-                if (t > 6.5) break;
-            }
-
-            if (matId > 0.0) {
-                vec3 pos = ro + rd * t;
-                vec3 N = calcNormal(pos);
-                vec3 V = -rd;
-                float ao = calcAO(pos, N);
-
-                vec3 keyL = normalize(vec3(1.1 + u_pointer.x * 0.7, 1.35 - u_pointer.y * 0.5, 1.4));
-                vec3 fillL = normalize(vec3(-1.2, -0.4, 0.8));
-
-                float diffKey = max(dot(N, keyL), 0.0);
-                float wrapKey = clamp(dot(N, keyL) * 0.55 + 0.45, 0.0, 1.0);
-                float diffFill = clamp(dot(N, fillL) * 0.5 + 0.5, 0.0, 1.0);
-
-                vec3 H = normalize(keyL + V);
-                float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-
-                // Fake studio softbox environment reflection
-                vec3 R = reflect(-V, N);
-                float softbox = smoothstep(0.62, 0.92, dot(R, normalize(vec3(0.45, 0.72, 0.52))));
-                float horizonRefl = smoothstep(-0.1, 0.4, R.y) * 0.16;
-
-                vec3 surf = vec3(0.0);
-
-                if (matId < 1.5) {
-                    // Material 1: Satin-Gloss Painted Dasai Helmet Shell (Primary Color + optional Racing Stripe)
-                    vec3 baseCol = u_primary;
-                    if (floor(u_emblem + 0.5) == 1.0 && abs(pos.x) < 0.13 && pos.y > 0.25) {
-                        baseCol = mix(u_primary, u_secondary, 0.85);
-                    }
-                    float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.55 * u_gloss;
-                    surf = baseCol * (0.24 + 0.82 * wrapKey) * ao
-                         + baseCol * vec3(0.35, 0.48, 0.75) * diffFill * 0.22 * ao
-                         + vec3(1.0, 0.98, 0.96) * (spec + softbox * 0.34 * u_gloss)
-                         + u_glow * fresnel * 0.75 * u_rim;
-                } else if (matId < 2.5) {
-                    // Material 2: Matte-Satin Secondary Trim / Ears / Side Pods
-                    float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.35 * u_gloss;
-                    surf = u_secondary * (0.22 + 0.78 * wrapKey) * ao
-                         + vec3(0.95, 0.97, 1.0) * (spec + horizonRefl * u_gloss)
-                         + u_glow * fresnel * 0.55 * u_rim;
-                } else if (matId < 3.5) {
-                    // Material 3: Curved Glossy Black Obsidian OLED Visor Glass!
-                    vec3 glassBase = vec3(0.025, 0.03, 0.045);
-                    float glassSpec = pow(max(dot(N, H), 0.0), 96.0) * 1.15 * u_gloss;
-                    vec3 refl = vec3(0.85, 0.92, 1.0) * (softbox * 0.55 + fresnel * 0.42 + horizonRefl) * u_gloss;
-                    vec3 oledFace = evalVisorOLED(pos);
-                    surf = glassBase + refl + vec3(1.0) * glassSpec + oledFace;
-                } else {
-                    // Material 4: Emissive Accent / Halo / Crown / Horns / Side Ring
-                    float spec = pow(max(dot(N, H), 0.0), 48.0) * 0.5 * u_gloss;
-                    surf = u_glow * (0.85 + 0.45 * diffKey) + vec3(1.0) * spec + u_glow * fresnel * 0.6 * u_rim;
-                }
-
-                // Filmic tone mapping
-                surf = surf / (surf + vec3(0.24)) * 1.22;
-                col = surf;
-            }
-
-            gl_FragColor = vec4(col, 1.0);
-        }
-    `;
-
-    class MochiWebGLStage {
-        constructor(canvas) {
-            this.canvas = canvas;
-            this.gl = canvas ? (canvas.getContext('webgl', { alpha: false, antialias: true }) || canvas.getContext('experimental-webgl')) : null;
-            this.program = null;
-            this.mochi = defaultMochi();
-            this.moodId = 0;
-            this.pointer = [0.12, -0.08];
-            this.rafId = null;
-            this.startTime = performance.now();
-
-            if (this.gl) {
-                this.initGL();
-                this.bindPointer();
-            }
-        }
-
-        initGL() {
-            const gl = this.gl;
-            const compile = (type, src) => {
-                const s = gl.createShader(type);
-                gl.shaderSource(s, src);
-                gl.compileShader(s);
-                if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-                    console.error('Dasai Mochi GLSL error:', gl.getShaderInfoLog(s));
-                    return null;
-                }
-                return s;
+    const _frameCache = new WeakMap();
+    function getFrames(mochi) {
+        if (!mochi) return null;
+        let f = _frameCache.get(mochi);
+        if (!f) {
+            const rawBank = Array.isArray(mochi.oled_frames_b64) ? mochi.oled_frames_b64 : [];
+            const bank = rawBank.map(decodeBase64Bytes).filter((b) => b && b.length === 1024);
+            f = {
+                bank,
+                has36: bank.length === 36,
+                has25: bank.length === 25,
+                has16: bank.length === 16,
+                open: decodeBase64Bytes(mochi.oled_idle_open_b64),
+                blink: decodeBase64Bytes(mochi.oled_idle_blink_b64),
+                happy: decodeBase64Bytes(mochi.oled_idle_happy_b64),
+                dizzy: decodeBase64Bytes(mochi.oled_idle_dizzy_b64),
+                comfort: decodeBase64Bytes(mochi.oled_idle_comfort_b64),
+                miniOpen: decodeBase64Bytes(mochi.oled_mini_open_b64),
+                miniBlink: decodeBase64Bytes(mochi.oled_mini_blink_b64)
             };
-            const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
-            const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
-            if (!vs || !fs) return;
+            f.valid = !!(f.open && f.open.length === 1024);
+            f.miniValid = !!(f.miniOpen && f.miniOpen.length === 350);
+            _frameCache.set(mochi, f);
+        }
+        return f;
+    }
 
-            const prog = gl.createProgram();
-            gl.attachShader(prog, vs);
-            gl.attachShader(prog, fs);
-            gl.linkProgram(prog);
-            if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-                console.error('Dasai Mochi link error:', gl.getProgramInfoLog(prog));
+    function blinkStage(T) {
+        // 0 = open, 1 = half-blink, 2 = full-blink
+        const m = T % 3.6;
+        if (m > 3.45 && m <= 3.55) return 2;
+        if (m > 3.40 && m <= 3.60) return 1;
+        const c = T % 11;
+        if ((c > 5.0 && c < 5.12) || (c > 5.26 && c < 5.38)) return 2;
+        return 0;
+    }
+
+    function pickActiveBitmap(frames, act, t, T, pose) {
+        if (frames.has36) {
+            const b = frames.bank;
+            const bs = blinkStage(T);
+            switch (act) {
+                case ACT.LOOK: {
+                    if (bs === 2) return b[3];
+                    if (bs === 1) return b[2];
+                    const s = Math.sin(t * 2.1);
+                    return s < -0.3 ? b[4] : (s > 0.3 ? b[5] : b[0]);
+                }
+                case ACT.HAPPY: {
+                    const seq = [7, 8, 9, 8];
+                    return b[seq[Math.floor(t * 5.0) % 4]];
+                }
+                case ACT.WAVE: {
+                    const seq = [10, 11, 12, 11];
+                    return b[seq[Math.floor(t * 5.5) % 4]];
+                }
+                case ACT.EXCITED: {
+                    if (t < 0.22) return b[16];
+                    if (t < 0.46) return b[17];
+                    const seq = [13, 14, 15, 14];
+                    return b[seq[Math.floor(t * 5.5) % 4]];
+                }
+                case ACT.LOVE: {
+                    const seq = [18, 19, 20, 19];
+                    return b[seq[Math.floor(t * 3.0) % 4]];
+                }
+                case ACT.PETTED: {
+                    const seq = [21, 22, 23, 22];
+                    return b[seq[Math.floor(t * 3.6) % 4]];
+                }
+                case ACT.DANCE: {
+                    const seq = [24, 25, 26, 25];
+                    return b[seq[Math.floor(t * 4.5) % 4]];
+                }
+                case ACT.THINK: {
+                    const seq = [27, 28, 27, 29];
+                    return b[seq[Math.floor(t * 1.4) % 4]];
+                }
+                case ACT.DIZZY:
+                    return (Math.floor(t * 6.0) % 2) ? b[31] : b[30];
+                case ACT.SLEEPY:
+                    return (Math.floor(t * 1.2) % 2) ? b[33] : b[32];
+                case ACT.COMFORT:
+                    return (Math.floor(t * 1.2) % 2) ? b[35] : b[34];
+                default:
+                    if (bs === 2) return b[3];
+                    if (bs === 1) return b[2];
+                    if ((T % 13.0) > 8.6 && (T % 13.0) < 9.5) return b[6]; // cheeky wink!
+                    return Math.sin(T * 2.2) > 0.45 ? b[1] : b[0]; // subtle breathe!
+            }
+        }
+        if (frames.has25) {
+            const b = frames.bank;
+            const bs = blinkStage(T);
+            switch (act) {
+                case ACT.LOOK: {
+                    if (bs === 2) return b[2];
+                    if (bs === 1) return b[1];
+                    const s = Math.sin(t * 2.1);
+                    return s < -0.3 ? b[3] : (s > 0.3 ? b[4] : b[0]);
+                }
+                case ACT.HAPPY:
+                    return (Math.floor(t * 4.5) % 2) ? b[7] : b[6];
+                case ACT.WAVE:
+                    return (Math.floor(t * 5.0) % 2) ? b[9] : b[8];
+                case ACT.EXCITED:
+                    if (t < 0.35) return b[12]; // WHOA! flash before cheering
+                    return (Math.floor(t * 5.0) % 2) ? b[11] : b[10];
+                case ACT.LOVE:
+                    return (Math.floor(t * 2.6) % 2) ? b[14] : b[13];
+                case ACT.PETTED:
+                    return (Math.floor(t * 3.2) % 2) ? b[16] : b[15];
+                case ACT.DANCE:
+                    return (Math.floor(t * 3.4) % 2) ? b[18] : b[17];
+                case ACT.THINK:
+                    return (Math.floor(t * 1.4) % 2) ? b[19] : b[3];
+                case ACT.DIZZY:
+                    return (Math.floor(t * 6.0) % 2) ? b[21] : b[20];
+                case ACT.SLEEPY:
+                    return (Math.floor(t * 1.2) % 2) ? b[23] : b[22];
+                case ACT.COMFORT:
+                    return b[24];
+                default:
+                    if (bs === 2) return b[2];
+                    if (bs === 1) return b[1];
+                    if ((T % 13.0) > 8.6 && (T % 13.0) < 9.5) return b[5]; // occasional cheeky wink!
+                    return b[0];
+            }
+        }
+        if (frames.has16) {
+            const b = frames.bank;
+            const blinkNow = naturalBlink(T);
+            switch (act) {
+                case ACT.LOOK:
+                    if (blinkNow) return b[1];
+                    return Math.sin(t * 2.1) < -0.2 ? b[2] : (Math.sin(t * 2.1) > 0.65 ? b[3] : b[0]);
+                case ACT.HAPPY:
+                    return (Math.floor(t * 4.5) % 2) ? b[5] : b[4];
+                case ACT.WAVE:
+                    return (Math.floor(t * 3.5) % 2) ? b[6] : b[4];
+                case ACT.EXCITED:
+                    return (Math.floor(t * 5.0) % 2) ? b[7] : b[5];
+                case ACT.LOVE:
+                    return (Math.floor(t * 2.4) % 2) ? b[8] : b[4];
+                case ACT.PETTED:
+                    return (Math.floor(t * 3.0) % 2) ? b[9] : b[4];
+                case ACT.DANCE:
+                    return (Math.floor(t * 3.2) % 2) ? b[10] : b[7];
+                case ACT.THINK:
+                    return (Math.floor(t * 1.4) % 2) ? b[11] : b[2];
+                case ACT.DIZZY:
+                    return (Math.floor(t * 6.0) % 2) ? b[13] : b[12];
+                case ACT.SLEEPY:
+                    return (Math.floor(t * 1.2) % 2) ? b[14] : b[1];
+                case ACT.COMFORT:
+                    return b[15];
+                default:
+                    if (blinkNow) return b[1];
+                    if ((T % 13.0) > 8.6 && (T % 13.0) < 9.5) return b[3]; // occasional cheeky wink!
+                    return b[0];
+            }
+        }
+        if ((act === ACT.HAPPY || act === ACT.WAVE || act === ACT.PETTED || act === ACT.LOVE) && frames.happy && frames.happy.length === 1024) {
+            return frames.happy;
+        }
+        if (act === ACT.DIZZY && frames.dizzy && frames.dizzy.length === 1024) {
+            return frames.dizzy;
+        }
+        if (act === ACT.COMFORT && frames.comfort && frames.comfort.length === 1024) {
+            return frames.comfort;
+        }
+        if ((pose.frame === 'blink' || act === ACT.SLEEPY) && frames.blink && frames.blink.length === 1024) {
+            return frames.blink;
+        }
+        return frames.open;
+    }
+
+    // ========================================================
+    // 1-BIT 128x64 FRAMEBUFFER (mirrors Adafruit_GFX on the ESP32)
+    // ========================================================
+
+    class OledFB {
+        constructor(w = 128, h = 64) {
+            this.w = w;
+            this.h = h;
+            this.buf = new Uint8Array(w * h);
+            this._off = null;
+            this._img = null;
+        }
+
+        clear() { this.buf.fill(0); }
+
+        px(x, y, c = 1) {
+            x |= 0; y |= 0;
+            if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
+            this.buf[y * this.w + x] = c;
+        }
+
+        hline(x, y, w, c = 1) { for (let i = 0; i < w; i++) this.px(x + i, y, c); }
+        vline(x, y, h, c = 1) { for (let i = 0; i < h; i++) this.px(x, y + i, c); }
+        fillRect(x, y, w, h, c = 1) { for (let j = 0; j < h; j++) this.hline(x, y + j, w, c); }
+
+        line(x0, y0, x1, y1, c = 1) {
+            x0 |= 0; y0 |= 0; x1 |= 0; y1 |= 0;
+            const dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+            const dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+            let err = dx + dy;
+            for (let guard = 0; guard < 512; guard++) {
+                this.px(x0, y0, c);
+                if (x0 === x1 && y0 === y1) break;
+                const e2 = 2 * err;
+                if (e2 >= dy) { err += dy; x0 += sx; }
+                if (e2 <= dx) { err += dx; y0 += sy; }
+            }
+        }
+
+        fillCircle(cx, cy, r, c = 1) {
+            cx |= 0; cy |= 0;
+            for (let dy = -r; dy <= r; dy++) {
+                const dx = Math.floor(Math.sqrt(r * r - dy * dy) + 0.35);
+                this.hline(cx - dx, cy + dy, dx * 2 + 1, c);
+            }
+        }
+
+        // Draw one packed MSB-first row of a bitmap at (dx, ty)
+        blitRow(bytes, rowBytes, sy, srcW, dx, ty) {
+            if (ty < 0 || ty >= this.h) return;
+            const off = sy * rowBytes;
+            const rowStart = ty * this.w;
+            for (let x = 0; x < srcW; x++) {
+                if (bytes[off + (x >> 3)] & (0x80 >> (x & 7))) {
+                    const X = dx + x;
+                    if (X >= 0 && X < this.w) this.buf[rowStart + X] = 1;
+                }
+            }
+        }
+
+        present(ctx, scale, tint = 'white') {
+            if (!this._off) {
+                this._off = document.createElement('canvas');
+                this._off.width = this.w;
+                this._off.height = this.h;
+                this._offCtx = this._off.getContext('2d');
+                this._img = this._offCtx.createImageData(this.w, this.h);
+            }
+            const pal = TINTS[tint] || TINTS.white;
+            const d = this._img.data;
+            for (let y = 0; y < this.h; y++) {
+                const col = y < 16 ? pal[0] : pal[1];
+                for (let x = 0; x < this.w; x++) {
+                    const i = y * this.w + x;
+                    const p = i * 4;
+                    if (this.buf[i]) {
+                        d[p] = col[0]; d[p + 1] = col[1]; d[p + 2] = col[2];
+                    } else {
+                        d[p] = 0; d[p + 1] = 0; d[p + 2] = 0;
+                    }
+                    d[p + 3] = 255;
+                }
+            }
+            this._offCtx.putImageData(this._img, 0, 0);
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(this._off, 0, 0, this.w * scale, this.h * scale);
+        }
+    }
+
+    // ========================================================
+    // GESTURE / EMOTE SPRITES (white with black outline so they read over anything)
+    // ========================================================
+
+    const HEART = ['.XX.XX.', 'XXXXXXX', 'XXXXXXX', '.XXXXX.', '..XXX..', '...X...'];
+
+    function drawPattern(fb, pat, x, y) {
+        for (let r = 0; r < pat.length; r++) {
+            for (let c = 0; c < pat[r].length; c++) {
+                if (pat[r][c] === 'X') fb.px(x + c, y + r, 1);
+            }
+        }
+    }
+
+    function drawSparkle(fb, x, y, big) {
+        const s = big ? 2 : 1;
+        fb.hline(x - s, y, s * 2 + 1, 1);
+        fb.vline(x, y - s, s * 2 + 1, 1);
+    }
+
+    function drawZ(fb, x, y, s) {
+        fb.hline(x, y, s + 1, 1);
+        fb.line(x + s, y, x, y + s, 1);
+        fb.hline(x, y + s, s + 1, 1);
+    }
+
+    function drawNote(fb, x, y) {
+        fb.vline(x + 2, y, 5, 1);
+        fb.px(x + 3, y, 1); fb.px(x + 4, y + 1, 1);
+        fb.fillRect(x, y + 4, 2, 2, 1);
+        fb.px(x + 2, y + 5, 1);
+    }
+
+    function drawBubble(fb, x, y, w, h) {
+        // rounded white outline, black inside, tail at bottom-left
+        fb.fillRect(x + 1, y + 1, w - 2, h - 2, 0);
+        fb.hline(x + 1, y, w - 2, 1);
+        fb.hline(x + 1, y + h - 1, w - 2, 1);
+        fb.vline(x, y + 1, h - 2, 1);
+        fb.vline(x + w - 1, y + 1, h - 2, 1);
+        fb.px(x + 1, y + h, 1);
+        fb.px(x, y + h + 1, 1);
+    }
+
+    function drawWavingHand(fb, sx, sy, angle) {
+        const L = 11;
+        const hx = Math.round(sx + Math.sin(angle) * L);
+        const hy = Math.round(sy - Math.cos(angle) * L);
+        // Arm with black outline
+        fb.line(sx - 1, sy, hx - 1, hy, 0);
+        fb.line(sx + 2, sy, hx + 2, hy, 0);
+        fb.line(sx, sy, hx, hy, 1);
+        fb.line(sx + 1, sy, hx + 1, hy, 1);
+        // Mitten hand with 3 finger bumps
+        fb.fillCircle(hx, hy, 5, 0);
+        fb.fillCircle(hx, hy, 4, 1);
+        fb.px(hx - 2, hy - 5, 1); fb.px(hx, hy - 5, 1); fb.px(hx + 2, hy - 5, 1);
+        fb.px(hx - 1, hy - 1, 0); fb.px(hx + 1, hy - 1, 0); // tiny finger creases
+        // Motion lines on the outer swing
+        if (angle > 0.8) {
+            fb.line(hx + 7, hy - 3, hx + 8, hy - 1, 1);
+            fb.line(hx + 7, hy + 1, hx + 8, hy + 3, 1);
+        } else if (angle < 0.35) {
+            fb.line(hx - 7, hy - 3, hx - 8, hy - 1, 1);
+        }
+    }
+
+    // ========================================================
+    // BEHAVIOR BRAIN (forced reactions + autonomous idle life)
+    // ========================================================
+
+    class MochiBrain {
+        constructor() {
+            this.forced = -1;
+            this.forcedStart = 0;
+            this.forcedUntil = 0;
+            this.auto = ACT.IDLE;
+            this.autoStart = 0;
+            this.autoUntil = 0;
+            this.autonomous = true;
+            this.nextAutoAt = performance.now() + 2200; // greet shortly after appearing
+        }
+
+        trigger(mood, durMs, now = performance.now()) {
+            mood = mood | 0;
+            if (mood <= 0) {
+                this.forced = -1;
                 return;
             }
-            this.program = prog;
-
-            const buf = gl.createBuffer();
-            gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-            const loc = gl.getAttribLocation(prog, 'a_pos');
-            gl.enableVertexAttribArray(loc);
-            gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-
-            this.u = {
-                time: gl.getUniformLocation(prog, 'u_time'),
-                pointer: gl.getUniformLocation(prog, 'u_pointer'),
-                primary: gl.getUniformLocation(prog, 'u_primary'),
-                secondary: gl.getUniformLocation(prog, 'u_secondary'),
-                glow: gl.getUniformLocation(prog, 'u_glow'),
-                topStyle: gl.getUniformLocation(prog, 'u_topStyle'),
-                visorStyle: gl.getUniformLocation(prog, 'u_visorStyle'),
-                eyeStyle: gl.getUniformLocation(prog, 'u_eyeStyle'),
-                emblem: gl.getUniformLocation(prog, 'u_emblem'),
-                mood: gl.getUniformLocation(prog, 'u_mood'),
-                rim: gl.getUniformLocation(prog, 'u_rim'),
-                gloss: gl.getUniformLocation(prog, 'u_gloss'),
-                bloom: gl.getUniformLocation(prog, 'u_bloom')
-            };
+            this.forced = mood;
+            this.forcedStart = now;
+            this.forcedUntil = durMs > 0 ? now + durMs : Infinity;
         }
 
-        bindPointer() {
-            if (!this.canvas) return;
-            this.canvas.addEventListener('mousemove', (e) => {
-                const r = this.canvas.getBoundingClientRect();
-                this.pointer = [
-                    ((e.clientX - r.left) / r.width) * 2 - 1,
-                    ((e.clientY - r.top) / r.height) * 2 - 1
-                ];
-            });
-            this.canvas.addEventListener('mouseleave', () => {
-                this.pointer = [0.12, -0.08];
-            });
+        current(now) {
+            if (this.forced > 0) {
+                if (now < this.forcedUntil) return { act: this.forced, t: (now - this.forcedStart) / 1000 };
+                this.forced = -1;
+                this.nextAutoAt = now + 5000;
+            }
+            if (this.auto !== ACT.IDLE) {
+                if (now < this.autoUntil) return { act: this.auto, t: (now - this.autoStart) / 1000 };
+                this.auto = ACT.IDLE;
+                this.nextAutoAt = now + 6000 + Math.random() * 6000;
+            }
+            if (this.autonomous && now >= this.nextAutoAt) {
+                const total = AUTO_ACTIONS.reduce((s, a) => s + a[1], 0);
+                let r = Math.random() * total;
+                for (const [act, w, dur] of AUTO_ACTIONS) {
+                    r -= w;
+                    if (r <= 0) {
+                        this.auto = act;
+                        this.autoStart = now;
+                        this.autoUntil = now + dur;
+                        return { act, t: 0 };
+                    }
+                }
+            }
+            return { act: ACT.IDLE, t: now / 1000 };
+        }
+    }
+
+    function naturalBlink(T) {
+        if ((T % 3.6) > 3.45) return true;
+        const c = T % 11;
+        return (c > 5.0 && c < 5.12) || (c > 5.26 && c < 5.38);
+    }
+
+    // Pose = which face frame + how the sprite moves this tick
+    function computePose(act, t, T) {
+        const pose = { frame: naturalBlink(T) ? 'blink' : 'open', dx: 0, dy: 0, headOff: 0, shear: 0 };
+        const breath = Math.sin(T * 2.2) > 0.55 ? 1 : 0;
+        switch (act) {
+            case ACT.LOOK:
+                pose.dx = Math.round(2.4 * Math.sin(t * 2.1));
+                pose.shear = pose.dx * 0.012;
+                pose.headOff = breath;
+                break;
+            case ACT.WAVE:
+                pose.frame = 'happy';
+                pose.dy = -Math.round(Math.abs(Math.sin(t * 5)));
+                break;
+            case ACT.HAPPY: {
+                const s = Math.abs(Math.sin(t * 7));
+                pose.frame = 'happy';
+                pose.dy = -Math.round(s * 3);
+                pose.headOff = s < 0.2 ? 1 : 0;
+                break;
+            }
+            case ACT.LOVE:
+                pose.frame = 'happy';
+                pose.headOff = breath;
+                pose.shear = Math.sin(t * 2) * 0.03;
+                break;
+            case ACT.EXCITED:
+                pose.dy = -Math.round(Math.abs(Math.sin(t * 10)) * 3);
+                break;
+            case ACT.SLEEPY:
+                pose.frame = 'blink';
+                pose.headOff = Math.sin(T * 1.2) > 0 ? 1 : 0;
+                pose.shear = 0.03;
+                break;
+            case ACT.THINK:
+                pose.dx = -1;
+                pose.shear = -0.02;
+                break;
+            case ACT.DANCE: {
+                const ph = t * Math.PI * 3.2;
+                pose.frame = Math.floor(t * 3.2) % 2 ? 'happy' : 'open';
+                pose.shear = Math.sin(ph) * 0.07;
+                pose.dy = -Math.round(Math.abs(Math.sin(ph)) * 2);
+                break;
+            }
+            case ACT.COMFORT:
+                // Grieve / Comfort: gentle empathetic droop & lean-in with calm steady breathing
+                pose.dx = 2;
+                pose.dy = 1;
+                pose.shear = Math.sin(t * 1.3) * 0.025 - 0.02;
+                pose.headOff = Math.sin(T * 1.4) > 0.4 ? 1 : 0;
+                break;
+            case ACT.PETTED:
+                // Purring micro-bounce + happy wiggle when petted on head
+                pose.frame = 'happy';
+                pose.dy = -Math.round(Math.abs(Math.sin(t * 9.5)) * 2.4);
+                pose.shear = Math.sin(t * 8.0) * 0.04;
+                break;
+            case ACT.DIZZY:
+                // Swung around: rapid side-to-side wobble + tilt!
+                pose.dx = Math.round(Math.sin(t * 14.0) * 5.0);
+                pose.dy = -Math.round(Math.abs(Math.cos(t * 7.0)) * 2.0);
+                pose.shear = Math.sin(t * 12.0) * 0.11;
+                break;
+            default:
+                pose.headOff = breath;
+        }
+        return pose;
+    }
+
+    function drawCharacter(fb, bytes, bbox, pose) {
+        const split = bbox.y + Math.round(bbox.h * 0.62);
+        const bottom = bbox.y + bbox.h;
+        for (let ty = 0; ty < 64; ty++) {
+            let sy = ty - pose.dy;
+            if (ty < split + pose.dy) sy -= pose.headOff;
+            if (sy < 0 || sy >= 64) continue;
+            const rowShift = Math.round((bottom - ty) * pose.shear);
+            fb.blitRow(bytes, 16, sy, 128, pose.dx + rowShift, ty);
+        }
+    }
+
+    function drawEffects(fb, act, t, T, bbox, pose) {
+        const left = bbox.x, right = bbox.x + bbox.w, top = bbox.y;
+        const clampX = (x) => Math.max(2, Math.min(125, x));
+        const twinkle = (i) => (((T * 6) | 0) + i) % 2 === 0;
+
+        switch (act) {
+            case ACT.WAVE:
+                // Let the character's own drawn pose shine (no synthetic waving hand overlay)
+                drawSparkle(clampX(right + 5), top + 12, twinkle(0));
+                break;
+            case ACT.HAPPY:
+                drawSparkle(fb, clampX(left - 6), top + 10, twinkle(0));
+                drawSparkle(fb, clampX(right + 5), top + 16, twinkle(1));
+                drawSparkle(fb, clampX(left - 3), top + Math.round(bbox.h * 0.6), twinkle(2));
+                break;
+            case ACT.LOVE:
+                for (let i = 0; i < 3; i++) {
+                    const p = (t * 14 + i * 13) % 40;
+                    const y = Math.round(top + bbox.h * 0.6 - p);
+                    const baseX = i % 2 ? right + 4 : left - 11;
+                    const x = clampX(baseX + Math.round(Math.sin(t * 3 + i) * 2));
+                    if (y > -6) drawPattern(fb, HEART, Math.min(120, x), y);
+                }
+                break;
+            case ACT.EXCITED: {
+                const bx = Math.min(117, right - 2), by = Math.max(0, top);
+                drawBubble(fb, bx, by, 9, 12);
+                fb.vline(bx + 4, by + 2, 5, 1);
+                fb.px(bx + 4, by + 9, 1);
+                drawSparkle(fb, clampX(left - 6), top + 14, twinkle(0));
+                break;
+            }
+            case ACT.SLEEPY:
+                for (let i = 0; i < 3; i++) {
+                    const p = (t * 0.8 + i / 3) % 1;
+                    const x = Math.min(122, right + Math.round(p * 8) - 2);
+                    const y = Math.round(top + 14 - p * 16);
+                    drawZ(fb, x, y, 2 + Math.round(p * 2));
+                }
+                break;
+            case ACT.THINK: {
+                const bx = Math.min(108, right - 2), by = Math.max(0, top - 1);
+                fb.px(bx - 3, by + 15, 1);
+                fb.fillCircle(bx - 1, by + 12, 1, 1);
+                drawBubble(fb, bx, by, 19, 10);
+                const dots = Math.floor(t * 2.5) % 4;
+                for (let i = 0; i < dots; i++) fb.fillRect(bx + 4 + i * 4, by + 4, 2, 2, 1);
+                break;
+            }
+            case ACT.DANCE:
+                for (let i = 0; i < 2; i++) {
+                    const p = (t * 0.9 + i * 0.5) % 1;
+                    const x = clampX(i ? right + 3 : left - 9);
+                    drawNote(fb, Math.min(121, x), Math.round(top + 22 - p * 20));
+                }
+                break;
+            case ACT.COMFORT: {
+                // Subtle warm pulsing heart beside the character (no synthetic paw overlay)
+                const hx = Math.min(119, right + 3);
+                const hy = top + 12 + Math.round(Math.sin(t * 2.4) * 1.5);
+                drawPattern(fb, HEART, hx, hy);
+                break;
+            }
+            case ACT.PETTED:
+                for (let i = 0; i < 2; i++) {
+                    const p = (t * 16 + i * 14) % 34;
+                    const y = Math.round(top + bbox.h * 0.52 - p);
+                    const x = clampX(i ? right + 3 : left - 10);
+                    if (y > -6) drawPattern(fb, HEART, Math.min(120, x), y);
+                }
+                drawSparkle(clampX(left - 5), top + 10, twinkle(0));
+                drawSparkle(clampX(right + 5), top + 14, twinkle(1));
+                break;
+            case ACT.DIZZY: {
+                // Spinning stars orbiting above the chibi's head!
+                const cxHead = bbox.x + Math.round(bbox.w * 0.5) + pose.dx;
+                const cyHalo = Math.max(4, top - 3);
+                for (let i = 0; i < 3; i++) {
+                    const ang = t * 7.5 + (i * Math.PI * 2) / 3;
+                    const sx = clampX(Math.round(cxHead + Math.cos(ang) * 18));
+                    const sy = Math.max(2, Math.round(cyHalo + Math.sin(ang) * 3));
+                    drawSparkle(sx, sy, i === 0 || twinkle(i));
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    function drawFallbackFace(fb, cx, cy, frame) {
+        const bw = 44, bh = 34, l = cx - bw / 2, tp = cy - bh / 2;
+        fb.hline(l + 3, tp, bw - 6, 1); fb.hline(l + 3, tp + bh - 1, bw - 6, 1);
+        fb.vline(l, tp + 3, bh - 6, 1); fb.vline(l + bw - 1, tp + 3, bh - 6, 1);
+        fb.line(l, tp + 3, l + 3, tp, 1); fb.line(l + bw - 1, tp + 3, l + bw - 4, tp, 1);
+        fb.line(l, tp + bh - 4, l + 3, tp + bh - 1, 1); fb.line(l + bw - 1, tp + bh - 4, l + bw - 4, tp + bh - 1, 1);
+        [cx - 10, cx + 10].forEach((ex) => {
+            if (frame === 'blink') fb.hline(ex - 4, cy - 3, 9, 1);
+            else if (frame === 'happy') { fb.line(ex - 4, cy - 1, ex, cy - 5, 1); fb.line(ex, cy - 5, ex + 4, cy - 1, 1); }
+            else fb.fillCircle(ex, cy - 3, 3, 1);
+        });
+        fb.line(cx - 3, cy + 6, cx, cy + 8, 1); fb.line(cx, cy + 8, cx + 3, cy + 6, 1);
+    }
+
+    // ========================================================
+    // STAGE CONTROLLER (used by the Mochi Forge, ESP32 modal, and any WebView/mobile shell)
+    // ========================================================
+
+    class Mochi2DStage {
+        constructor(canvas, opts = {}) {
+            this.canvas = canvas;
+            this.ctx = canvas ? canvas.getContext('2d') : null;
+            this.fb = new OledFB(128, 64);
+            this.brain = new MochiBrain();
+            this.mochi = null;
+            this.tint = 'white';
+            this.viewMode = 'idle';
+            this.qrObj = null;
+            this.qrLabel = '@keychain';
+            this.showEyeGuides = false;
+            this.guide = { y: 0.5, dx: 0.14, r: 0.085 };
+            this.fps = opts.fps || 20;
+            this.rafId = null;
+            this._lastDraw = 0;
+            this.lastAct = ACT.IDLE;
         }
 
-        setMochi(mochi) {
-            this.mochi = mochi || defaultMochi();
+        loadMochi(mochi) {
+            this.mochi = mochi || null;
+            if (mochi) {
+                this.guide = {
+                    y: typeof mochi.eye_y === 'number' ? mochi.eye_y : 0.5,
+                    dx: typeof mochi.eye_dx === 'number' ? mochi.eye_dx : 0.14,
+                    r: typeof mochi.eye_r === 'number' ? mochi.eye_r : 0.085
+                };
+            }
+            return Promise.resolve();
         }
 
-        setMood(moodId) {
-            this.moodId = Math.max(0, Math.min(7, moodId | 0));
+        // Hold a mood (durMs=0) or play it for durMs then return to autonomous life
+        setMood(moodId, durMs = 0) { this.brain.trigger(moodId, durMs); }
+        trigger(moodId, durMs = 2600) { this.brain.trigger(moodId, durMs); }
+        pet() {
+            this.affection = (this.affection || 0) + 1;
+            this.brain.trigger(ACT.PETTED, 2600);
+            return { mood: ACT.PETTED, bond: this.affection };
+        }
+        petAt(oledX, oledY) {
+            const bb = (this.mochi && this.mochi.char_bbox) || { x: 36, y: 8, w: 56, h: 50 };
+            // Petting the lower heart/chest spot grieves & comforts with you; petting head gives head pats!
+            if (oledY > bb.y + bb.h * 0.50) {
+                this.comfortMe();
+                return { mood: ACT.COMFORT, bond: this.affection || 0 };
+            }
+            return this.pet();
+        }
+        dizzy() {
+            this.brain.trigger(ACT.DIZZY, 3200);
+        }
+        comfortMe() {
+            this.brain.trigger(ACT.COMFORT, 5500);
+        }
+        getSpeech() {
+            return PET_SPEECH[this.lastAct] || PET_SPEECH[0];
+        }
+        setAutonomous(on) { this.brain.autonomous = !!on; }
+        setTint(tint) { this.tint = TINTS[tint] ? tint : 'white'; }
+
+        setViewMode(mode, qrObj = null, qrLabel = null) {
+            const next = mode === 'qr' ? 'qr' : 'idle';
+            if (next === 'qr' && this.viewMode !== 'qr') {
+                this._qrEnteredAt = performance.now();
+            }
+            this.viewMode = next;
+            if (qrObj) this.qrObj = qrObj;
+            if (qrLabel) this.qrLabel = qrLabel;
         }
 
-        renderFrame(now) {
-            if (!this.gl || !this.program) return;
-            const gl = this.gl;
-            gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-            gl.useProgram(this.program);
+        setEyeGuides(show, eyeY, eyeDx, eyeR) {
+            this.showEyeGuides = !!show;
+            if (typeof eyeY === 'number') this.guide.y = eyeY;
+            if (typeof eyeDx === 'number') this.guide.dx = eyeDx;
+            if (typeof eyeR === 'number') this.guide.r = eyeR;
+        }
 
-            const m = this.mochi || defaultMochi();
-            const sh = m.shader || {};
-            const pCol = hexToRgbNorm(m.helmet_primary);
-            const sCol = hexToRgbNorm(m.helmet_secondary);
-            const gCol = hexToRgbNorm(m.visor_glow);
+        renderNow(now = performance.now()) {
+            if (!this.ctx) return;
+            const fb = this.fb;
+            const scale = this.canvas.width / 128;
+            const T = now / 1000;
+            const { act, t } = this.brain.current(now);
+            this.lastAct = act;
+            const frames = getFrames(this.mochi);
+            fb.clear();
 
-            gl.uniform1f(this.u.time, (now - this.startTime) / 1000.0);
-            gl.uniform2f(this.u.pointer, this.pointer[0], this.pointer[1]);
-            gl.uniform3f(this.u.primary, pCol[0], pCol[1], pCol[2]);
-            gl.uniform3f(this.u.secondary, sCol[0], sCol[1], sCol[2]);
-            gl.uniform3f(this.u.glow, gCol[0], gCol[1], gCol[2]);
-            gl.uniform1f(this.u.topStyle, m.top_style | 0);
-            gl.uniform1f(this.u.visorStyle, m.visor_style | 0);
-            gl.uniform1f(this.u.eyeStyle, m.eye_style | 0);
-            gl.uniform1f(this.u.emblem, m.emblem | 0);
-            gl.uniform1f(this.u.mood, this.moodId);
-            gl.uniform1f(this.u.rim, sh.rim !== undefined ? sh.rim : 1.25);
-            gl.uniform1f(this.u.gloss, sh.gloss !== undefined ? sh.gloss : 1.0);
-            gl.uniform1f(this.u.bloom, sh.visorBloom !== undefined ? sh.visorBloom : 1.15);
+            if (this.viewMode === 'qr') {
+                this._renderQr(fb, frames, act, t, T);
+                fb.present(this.ctx, scale, this.tint);
+                const caption = String(this.qrLabel || (this.mochi && this.mochi.name) || '@keychain').slice(0, 10);
+                this.ctx.fillStyle = this.tint === 'white' ? '#ffffff' : (this.tint === 'ice' ? '#d8f3ff' : '#45d6ff');
+                this.ctx.font = `bold ${Math.round(7 * scale)}px monospace`;
+                this.ctx.textAlign = 'left';
+                this.ctx.textBaseline = 'alphabetic';
+                this.ctx.fillText(caption, 2 * scale, 62 * scale);
+                return;
+            }
 
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            const pose = computePose(act, t, T);
+            if (frames && frames.valid) {
+                const bbox = (this.mochi && this.mochi.char_bbox) || { x: 32, y: 1, w: 64, h: 63 };
+                const activeBytes = pickActiveBitmap(frames, act, t, T, pose);
+                drawCharacter(fb, activeBytes, bbox, pose);
+                drawEffects(fb, act, t, T, bbox, pose);
+            } else {
+                drawFallbackFace(fb, 64, 30 + pose.dy, pose.frame);
+            }
+            fb.present(this.ctx, scale, this.tint);
+        }
+
+        _renderQr(fb, frames, act, t, T) {
+            const qr = this.qrObj;
+            const n = qr ? qr.size : 25;
+            const s = n <= 30 ? 2 : 1;
+            const quiet = 3;
+            const box = n * s + quiet * 2;
+            const sx = Math.max(64, 128 - box);
+            const sy = Math.max(0, Math.floor((64 - box) / 2));
+
+            // Smooth "peeping out from behind the QR code" animation!
+            const sinceEnter = this._qrEnteredAt ? (performance.now() - this._qrEnteredAt) / 1000 : 10;
+            const introSlide = Math.min(1, sinceEnter / 0.55); // slides out from behind QR on activation
+            const easedIntro = 1 - Math.pow(1 - introSlide, 3);
+            // Periodic curious peek back behind QR edge and pop back out
+            const cyc = T % 6.8;
+            let peekFactor = 1.0;
+            if (cyc > 4.8 && cyc < 5.4) peekFactor = 1.0 - ((cyc - 4.8) / 0.6) * 0.55;
+            else if (cyc >= 5.4 && cyc < 6.0) peekFactor = 0.45 + ((cyc - 5.4) / 0.6) * 0.55;
+
+            const visibleRatio = easedIntro * peekFactor;
+            // Anchor right side of chibi tucked behind sx (QR left edge) and slide left to peep out!
+            const peepX = Math.round(sx - 6 - 44 * visibleRatio);
+            const dy = Math.round(Math.sin(T * 3.0) * 1.3);
+            const blink = naturalBlink(T) || act === ACT.SLEEPY;
+
+            // Draw chibi behind the QR (clipped strictly to x < sx so QR stays 100% scannable)
+            if (frames && frames.miniValid) {
+                const bytes = (blink && frames.miniBlink) ? frames.miniBlink : frames.miniOpen;
+                for (let y = 0; y < 50; y++) {
+                    const ty = 4 + y + dy;
+                    if (ty < 0 || ty >= 54) continue;
+                    const off = y * 7;
+                    for (let x = 0; x < 56; x++) {
+                        const dx = peepX + x;
+                        if (dx < 0 || dx >= sx) continue;
+                        if (bytes[off + (x >> 3)] & (0x80 >> (x & 7))) fb.px(dx, ty, 1);
+                    }
+                }
+            } else {
+                drawFallbackFace(fb, Math.min(sx - 14, peepX + 26), 27 + dy, blink ? 'blink' : 'open');
+            }
+
+            // Cute tiny chibi paws gripping the left edge of the QR code!
+            if (visibleRatio > 0.35) {
+                fb.fillCircle(sx - 2, 22 + dy, 2, 1);
+                fb.fillCircle(sx - 2, 36 + dy, 2, 1);
+            }
+
+            // Clear caption strip so label stays crisp
+            fb.fillRect(0, 54, sx, 10, 0);
+
+            // Draw crisp unobstructed QR code ON TOP of the peeping chibi
+            if (!qr) return;
+            fb.fillRect(sx, sy, box, box, 1);
+            for (let y = 0; y < n; y++) {
+                for (let x = 0; x < n; x++) {
+                    if (qr.isDark(x, y)) fb.fillRect(sx + quiet + x * s, sy + quiet + y * s, s, s, 0);
+                }
+            }
         }
 
         start() {
             this.stop();
+            const interval = 1000 / this.fps;
             const tick = (now) => {
-                this.renderFrame(now);
                 this.rafId = requestAnimationFrame(tick);
+                if (document.hidden) return;
+                if (now - this._lastDraw < interval) return;
+                this._lastDraw = now;
+                this.renderNow(now);
             };
             this.rafId = requestAnimationFrame(tick);
         }
@@ -656,290 +841,47 @@
         }
     }
 
-    // ========================================================
-    // HIGH-DETAIL 128x64 ESP32 OLED DASAI MOCHI SIMULATOR
-    // ========================================================
-
-    function oledPlotter(ctx, scale = 2, fg = '#e8f7ff', bg = '#05080d') {
-        const px = (x, y, on = true) => {
-            const ix = Math.round(x), iy = Math.round(y);
-            if (ix < 0 || ix >= 128 || iy < 0 || iy >= 64) return;
-            ctx.fillStyle = on ? fg : bg;
-            ctx.fillRect(ix * scale, iy * scale, scale, scale);
-        };
-        const rect = (x, y, w, h, on = true) => {
-            ctx.fillStyle = on ? fg : bg;
-            ctx.fillRect(Math.round(x) * scale, Math.round(y) * scale, Math.round(w) * scale, Math.round(h) * scale);
-        };
-        const roundRect = (x, y, w, h, r, fill, on = true) => {
-            const ix = Math.round(x), iy = Math.round(y), iw = Math.round(w), ih = Math.round(h);
-            const rr = Math.min(r, Math.floor(iw / 2), Math.floor(ih / 2));
-            for (let dy = 0; dy < ih; dy++) {
-                for (let dx = 0; dx < iw; dx++) {
-                    let inside = true, onEdge = false, cx = -1, cy = -1;
-                    if (dx < rr && dy < rr) { cx = rr - 1; cy = rr - 1; }
-                    else if (dx >= iw - rr && dy < rr) { cx = iw - rr; cy = rr - 1; }
-                    else if (dx < rr && dy >= ih - rr) { cx = rr - 1; cy = ih - rr; }
-                    else if (dx >= iw - rr && dy >= ih - rr) { cx = iw - rr; cy = ih - rr; }
-                    if (cx >= 0) {
-                        const d2 = (dx - cx) * (dx - cx) + (dy - cy) * (dy - cy);
-                        inside = d2 <= rr * rr;
-                        onEdge = inside && d2 >= (rr - 1.2) * (rr - 1.2);
-                    } else {
-                        onEdge = (dx === 0 || dx === iw - 1 || dy === 0 || dy === ih - 1);
-                    }
-                    if (fill ? inside : onEdge) px(ix + dx, iy + dy, on);
-                }
-            }
-        };
-        const circle = (cx, cy, r, fill, on = true) => {
-            const icx = Math.round(cx), icy = Math.round(cy);
-            for (let dy = -r; dy <= r; dy++) {
-                for (let dx = -r; dx <= r; dx++) {
-                    const d2 = dx * dx + dy * dy;
-                    if (fill ? d2 <= r * r : (d2 <= r * r && d2 >= (r - 1.2) * (r - 1.2))) {
-                        px(icx + dx, icy + dy, on);
-                    }
-                }
-            }
-        };
-        const line = (x0, y0, x1, y1, on = true) => {
-            let ix0 = Math.round(x0), iy0 = Math.round(y0);
-            const ix1 = Math.round(x1), iy1 = Math.round(y1);
-            const dx = Math.abs(ix1 - ix0), sx = ix0 < ix1 ? 1 : -1;
-            const dy = -Math.abs(iy1 - iy0), sy = iy0 < iy1 ? 1 : -1;
-            let err = dx + dy;
-            while (true) {
-                px(ix0, iy0, on);
-                if (ix0 === ix1 && iy0 === iy1) break;
-                const e2 = 2 * err;
-                if (e2 >= dy) { err += dy; ix0 += sx; }
-                if (e2 <= dx) { err += dx; iy0 += sy; }
-            }
-        };
-        const tri = (x0, y0, x1, y1, x2, y2) => {
-            line(x0, y0, x1, y1); line(x1, y1, x2, y2); line(x2, y2, x0, y0);
-        };
-        return { px, rect, roundRect, circle, line, tri };
+    // Backward-compatible one-shot render helpers (each canvas gets its own cached stage)
+    const _stageCache = new WeakMap();
+    function _stageFor(canvas) {
+        let st = _stageCache.get(canvas);
+        if (!st) {
+            st = new Mochi2DStage(canvas);
+            _stageCache.set(canvas, st);
+        }
+        return st;
     }
 
-    function drawOledDasaiMochi(p, mochi, cx, cy, mini, tMs, moodOverride = 0) {
-        const m = mochi || defaultMochi();
-        const t = tMs / 1000;
-        const mood = moodOverride | 0;
-        const fast = (mood === 3 || mood === 7);
-        const dy = Math.round(Math.sin(t * (fast ? 8.5 : 3.2)) * (fast ? 2.6 : 1.6));
-        const y = cy + dy;
-        const bw = mini ? 36 : 64;
-        const bh = mini ? 26 : 42;
-        const left = cx - Math.floor(bw / 2);
-        const top = y - Math.floor(bh / 2);
-
-        // 1. Top Headgear (0..7)
-        const ts = m.top_style | 0;
-        if (ts === 0) { // Racing Fin
-            p.rect(cx - (mini ? 2 : 3), top - (mini ? 4 : 6), mini ? 4 : 6, mini ? 4 : 6);
-        } else if (ts === 1) { // Cat Ears
-            const s = mini ? 7 : 12;
-            p.tri(left + 4, top + 2, left + 4 + s, top + 1, left + 3, top - s + 2);
-            p.tri(left + bw - 5, top + 2, left + bw - 5 - s, top + 1, left + bw - 4, top - s + 2);
-        } else if (ts === 2) { // Bunny Ears
-            const ew = mini ? 5 : 8, eh = mini ? 9 : 14;
-            p.roundRect(left + (mini ? 6 : 12), top - eh + 3, ew, eh, 2, false);
-            p.roundRect(left + bw - (mini ? 11 : 20), top - eh + 3, ew, eh, 2, false);
-        } else if (ts === 3) { // Bear Ears
-            const r = mini ? 4 : 7;
-            p.circle(left + (mini ? 6 : 10), top + 1, r, false);
-            p.circle(left + bw - (mini ? 7 : 11), top + 1, r, false);
-        } else if (ts === 4) { // Devil Horns
-            const h = mini ? 7 : 11;
-            p.tri(left + 6, top + 1, left + 12, top + 1, left + 2, top - h);
-            p.tri(left + bw - 7, top + 1, left + bw - 13, top + 1, left + bw - 3, top - h);
-        } else if (ts === 5) { // Cyber Antenna
-            const ah = mini ? 6 : 10;
-            p.line(cx, top, cx, top - ah);
-            p.circle(cx, top - ah - 2, mini ? 2 : 3, true);
-        } else if (ts === 6) { // Angel Halo
-            const hw = mini ? 14 : 26;
-            p.roundRect(cx - Math.floor(hw / 2), top - (mini ? 6 : 9), hw, mini ? 3 : 4, 2, false);
-        } else { // Royal Crown
-            const cw = mini ? 10 : 18;
-            p.line(cx - cw / 2, top, cx - cw / 2, top - (mini ? 5 : 7));
-            p.line(cx - cw / 2, top - (mini ? 5 : 7), cx - cw / 4, top - 2);
-            p.line(cx - cw / 4, top - 2, cx, top - (mini ? 6 : 8));
-            p.line(cx, top - (mini ? 6 : 8), cx + cw / 4, top - 2);
-            p.line(cx + cw / 4, top - 2, cx + cw / 2, top - (mini ? 5 : 7));
-            p.line(cx + cw / 2, top - (mini ? 5 : 7), cx + cw / 2, top);
-        }
-
-        // 2. Sculpted Dasai Helmet Outer Shell + Side Ear-Pods + Recessed Visor Frame
-        p.roundRect(left, top, bw, bh, mini ? 8 : 13, false);
-        p.rect(left - 2, y - (mini ? 4 : 7), 2, mini ? 8 : 14);
-        p.rect(left + bw, y - (mini ? 4 : 7), 2, mini ? 8 : 14);
-        const vRad = (m.visor_style === 1) ? (mini ? 2 : 4) : (mini ? 6 : 10);
-        p.roundRect(left + (mini ? 4 : 6), top + (mini ? 4 : 6), bw - (mini ? 8 : 12), bh - (mini ? 8 : 12), vRad, false);
-
-        // 3. Expressive Visor Face (Supports all 8 Feedback Moods!)
-        const isBlink = (mood === 0) && ((t % 3.8) > 3.6);
-        const lookX = (mood === 0) ? Math.round(Math.sin(t * 0.9) * (mini ? 1 : 2)) : 0;
-        const eyeOff = mini ? 7 : 13;
-        const eyeY = y - (mini ? 1 : 2);
-        const lx = cx - eyeOff + lookX;
-        const rx = cx + eyeOff + lookX;
-
-        const drawEye = (ex, isRight) => {
-            if (isBlink || mood === 5) {
-                p.rect(ex - (mini ? 2 : 5), eyeY + (mood === 5 ? 1 : 0), mini ? 5 : 10, 2);
-                return;
-            }
-            if (mood === 1) { // Happy ^ ^
-                const w = mini ? 3 : 6;
-                p.line(ex - w, eyeY + 1, ex, eyeY - 3);
-                p.line(ex, eyeY - 3, ex + w, eyeY + 1);
-                return;
-            }
-            if (mood === 2) { // Love hearts
-                p.px(ex - 1, eyeY - 2); p.px(ex + 1, eyeY - 2);
-                p.rect(ex - 2, eyeY - 1, 5, 2);
-                p.rect(ex - 1, eyeY + 1, 3, 1);
-                p.px(ex, eyeY + 2);
-                return;
-            }
-            if (mood === 3) { // Excited stars
-                const s = mini ? 3 : 5;
-                p.line(ex - s, eyeY, ex + s, eyeY);
-                p.line(ex, eyeY - s, ex, eyeY + s);
-                return;
-            }
-            if (mood === 4) { // Cool shades bar
-                if (!isRight) p.roundRect(cx - (mini ? 11 : 20), eyeY - 2, mini ? 22 : 40, mini ? 5 : 7, 2, true);
-                return;
-            }
-            if (mood === 6) { // Surprised O O
-                p.circle(ex, eyeY, mini ? 3 : 5, false);
-                return;
-            }
-            if (mood === 7) { // Fire slanted fierce eyes
-                const w = mini ? 3 : 6;
-                if (!isRight) { p.line(ex - w, eyeY - 3, ex + w, eyeY); p.rect(ex - w + 1, eyeY, w * 2 - 1, 2); }
-                else { p.line(ex - w, eyeY, ex + w, eyeY - 3); p.rect(ex - w, eyeY, w * 2 - 1, 2); }
-                return;
-            }
-            // Idle signature eye style (0..5)
-            const es = m.eye_style | 0;
-            if (es === 0) {
-                p.circle(ex, eyeY, mini ? 3 : 5, true);
-                p.px(ex - 1, eyeY - 1, false);
-            } else if (es === 1) {
-                p.roundRect(ex - (mini ? 3 : 6), eyeY - 2, mini ? 6 : 12, mini ? 4 : 5, 1, true);
-            } else if (es === 2) {
-                p.rect(ex - (mini ? 3 : 5), eyeY - 1, mini ? 6 : 10, mini ? 3 : 4);
-            } else if (es === 3) {
-                const s = mini ? 3 : 4;
-                p.line(ex - s, eyeY, ex + s, eyeY);
-                p.line(ex, eyeY - s, ex, eyeY + s);
-            } else if (es === 4) {
-                p.roundRect(ex - (mini ? 2 : 3), eyeY - (mini ? 3 : 5), mini ? 4 : 6, mini ? 6 : 10, 2, true);
-            } else {
-                p.rect(ex - (mini ? 2 : 4), eyeY - (mini ? 2 : 4), mini ? 4 : 8, mini ? 4 : 8);
-            }
-        };
-
-        drawEye(lx, false);
-        drawEye(rx, true);
-
-        // Mouth
-        const my = y + (mini ? 5 : 9);
-        if (mood === 3 || mood === 6) {
-            p.circle(cx, my, mini ? 2 : 3, false);
-        } else if (mood === 1) {
-            p.line(cx - (mini ? 4 : 7), my - 1, cx, my + 2);
-            p.line(cx, my + 2, cx + (mini ? 4 : 7), my - 1);
-        } else {
-            p.line(cx - 3, my, cx, my + 2);
-            p.line(cx, my + 2, cx + 3, my);
-        }
-
-        // Aura particles
-        const fy = Math.round(Math.sin(t * 3.5) * 3);
-        const drawAura = (ax, ay) => {
-            p.line(ax - 2, ay, ax + 2, ay);
-            p.line(ax, ay - 2, ax, ay + 2);
-        };
-        if (!mini) {
-            drawAura(left - 11, top + 9 + fy);
-            drawAura(left + bw + 11, top + 13 - fy);
-        }
-    }
-
-    function renderOledIdle(canvas, mochi, tMs = Date.now(), moodOverride = 0) {
+    function renderOledIdle(canvas, mochi, timeMs, moodId = 0, tint = 'white') {
         if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        const scale = Math.max(1, Math.floor(canvas.width / 128));
-        ctx.fillStyle = '#05080d';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        const m = mochi || defaultMochi();
-        const p = oledPlotter(ctx, scale);
-        drawOledDasaiMochi(p, m, 64, 31, false, tMs, moodOverride);
-
-        ctx.fillStyle = '#8ad4ff';
-        ctx.font = `bold ${6 * scale}px monospace`;
-        ctx.fillText(String(m.name || 'MOCHI').slice(0, 9), 3 * scale, 61 * scale);
-        ctx.fillStyle = '#475569';
-        ctx.fillText('QR:TAP', 96 * scale, 61 * scale);
+        const st = _stageFor(canvas);
+        if (st.mochi !== mochi) st.loadMochi(mochi);
+        st.setTint(tint);
+        st.setViewMode('idle');
+        if (moodId > 0 && st.brain.forced !== moodId) st.setMood(moodId, 0);
+        st.renderNow();
     }
 
-    function renderOledWithQR(canvas, mochi, qrObj, label, tMs = Date.now(), moodOverride = 0) {
+    function renderOledWithQR(canvas, mochi, qrObj, labelText, timeMs, moodId = 0, tint = 'white') {
         if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        const scale = Math.max(1, Math.floor(canvas.width / 128));
-        ctx.fillStyle = '#05080d';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        const m = mochi || defaultMochi();
-        const p = oledPlotter(ctx, scale);
-        drawOledDasaiMochi(p, m, 30, 27, true, tMs, moodOverride);
-
-        const caption = String(label || m.name || 'SCAN QR').slice(0, 10);
-        ctx.fillStyle = '#e8f7ff';
-        ctx.font = `bold ${6 * scale}px monospace`;
-        ctx.fillText(caption, 2 * scale, 61 * scale);
-
-        if (qrObj) {
-            const n = qrObj.size;
-            const qrScale = n <= 30 ? 2 : 1;
-            const qrPx = n * qrScale;
-            const quiet = 3;
-            const boxPx = qrPx + quiet * 2;
-            const oledX = Math.max(64, 128 - boxPx);
-            const oledY = Math.floor((64 - boxPx) / 2);
-
-            ctx.fillStyle = '#e8f7ff';
-            ctx.fillRect(oledX * scale, oledY * scale, boxPx * scale, boxPx * scale);
-            ctx.fillStyle = '#05080d';
-            for (let r = 0; r < n; r++) {
-                for (let c = 0; c < n; c++) {
-                    if (qrObj.modules[r][c]) {
-                        ctx.fillRect(
-                            (oledX + quiet + c * qrScale) * scale,
-                            (oledY + quiet + r * qrScale) * scale,
-                            qrScale * scale,
-                            qrScale * scale
-                        );
-                    }
-                }
-            }
-        }
+        const st = _stageFor(canvas);
+        if (st.mochi !== mochi) st.loadMochi(mochi);
+        st.setTint(tint);
+        st.setViewMode('qr', qrObj, labelText);
+        if (moodId > 0 && st.brain.forced !== moodId) st.setMood(moodId, 0);
+        st.renderNow();
     }
 
     global.MochiEngine = {
-        TRAIT_LABELS,
+        VERSION: 3,
         MOODS,
-        defaultMochi,
-        toSerialCommand,
-        MochiWebGLStage,
+        ACT,
+        PET_SPEECH,
+        OledFB,
+        MochiBrain,
+        Mochi2DStage,
+        computePose,
         renderOledIdle,
         renderOledWithQR
     };
-})(window);
+})(typeof window !== 'undefined' ? window : globalThis);
